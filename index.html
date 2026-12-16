@@ -224,7 +224,7 @@ input:not([type=checkbox]):not([type=radio]):not([type=file]),select,textarea{fo
 //   • Guarantee cheques are never payments.
 //   • Partner settlement is on a CASH basis per Jalali year.
 // ============================================================
-const APP_VERSION='v1.10';
+const APP_VERSION='v1.11';
 const FA='۰۱۲۳۴۵۶۷۸۹';
 const MFA=['فروردین','اردیبهشت','خرداد','تیر','مرداد','شهریور','مهر','آبان','آذر','دی','بهمن','اسفند'];
 const MSH=['فرو','ارد','خرد','تیر','مرد','شهر','مهر','آبا','آذر','دی','بهم','اسف'];
@@ -658,6 +658,33 @@ function itemRow(it){
 async function dismiss(k){ST.dismissed[k]=true;await sv();render();}
 
 // ---------------- Tab: Properties ----------------
+// A price is dated only after explicit review. Form saves and sync have no pricing authority.
+function appraisal(p){
+  const d=p.valueDate;
+  if(p.excludeWealth===true)return {label:'خارج از سبد',skip:true};
+  if(!Number.isSafeInteger(p.value)||p.value<=0)return {label:'بدون قیمت'};
+  if(!Number.isFinite(p.myShare)||p.myShare<=0||p.myShare>100)return {label:'سهم نامعلوم'};
+  if(!d||![d.y,d.m,d.d].every(Number.isInteger)||d.y<1301||d.y>1499||d.m<0||d.m>11||!jToG(d.y,d.m,d.d)||cmpD(d,today())>0)return {label:'تاریخ ارزیابی تأیید نشده'};
+  const age=dayNum(today())-dayNum(d);
+  return {day:jToG(d.y,d.m,d.d).toISOString().slice(0,10),share:Math.round(p.value*p.myShare/100),
+    stale:age>90,label:(age>90?'قدیمی · ':'ارزیابی ')+fmtD(d)};
+}
+function propertySummary(){
+  const rows=ST.properties.map(appraisal).filter(x=>!x.skip);
+  const known=rows.filter(x=>x.day),recent=known.filter(x=>!x.stale);
+  const value=recent.reduce((s,x)=>s+x.share,0);
+  return {count:rows.length,covered:recent.length,stale:known.length-recent.length,
+    oldest:recent.map(x=>x.day).sort()[0]||null,value:Number.isSafeInteger(value)&&recent.length?value:null};
+}
+function propertyCard(){
+  const x=propertySummary(),left=x.count-x.covered;
+  return `<section class="note"><b>ارزش سهم من · ${toFa(x.covered)} از ${toFa(x.count)} ملک</b>
+  <p>${x.value==null?'برآورد موجود نیست':nf(x.value)+' تومان'+(left?' · جمع ناقص':'')}
+  ${left?' · '+toFa(left)+' مورد نیازمند بررسی':''}</p>
+  <small>فقط ارزیابی‌های حداکثر ۹۰ روز گذشته. تاریخ هر قیمت را در فرم همان ملک تأیید کنید. ودیعه جداست.</small>
+  <p><button class="mini" onclick="togglePropertyBridge()">${propertyEnabled()?'توقف ارسال ارزش سهم':'اتصال جمع ارزش سهم به سرمایه'}</button>
+  <button class="mini" onclick="publishPropertyNow()">ارسال وضعیت</button></p></section>`;
+}
 function vProps(){
   const y=today().y;
   const cards=ST.properties.map(p=>{
@@ -666,12 +693,13 @@ function vProps(){
     return `<article class="pc" onclick="openProp('${p.id}')">
       <header><span class="pt">${svg(p.type==='com'?'shop':'home')}</span><div class="pn"><h4>${esc(p.name)}</h4><p>${c?esc(tenName(c)):'<span class="dim">بدون مستأجر</span>'}</p></div>
       <div class="pr">${c?`<b>${nf(currentRent(c))}</b><small>تومان در ماه</small>`:''}</div></header>
+      <p class="dim">${appraisal(p).label}${appraisal(p).day?' · سهم من '+nf(appraisal(p).share)+' تومان':''}</p>
       ${share?`<div class="chips">${share}</div>`:''}
       ${c?monthStrip(c,today()):''}
       ${L&&L.balance>0?`<p class="owe">معوق: ${nf(L.balance)} تومان</p>`:L&&L.balance<0?`<p class="adv">پیش‌پرداخت: ${nf(-L.balance)} تومان</p>`:''}
     </article>`;}).join('');
   return `<div class="bar"><h3 class="sec m0">املاک (${toFa(ST.properties.length)})</h3><button class="btn pri sm" onclick="openProp()">ملک جدید</button></div>
-  ${ST.properties.length?`${cards}${rollLegend()}`:`<p class="calm">هنوز ملکی ثبت نشده است.</p>`}`;
+  ${propertyCard()}${ST.properties.length?`${cards}${rollLegend()}`:`<p class="calm">هنوز ملکی ثبت نشده است.</p>`}`;
 }
 
 // ---------------- Tab: Tenants ----------------
@@ -715,8 +743,8 @@ function vReports(){
   ST.contracts.forEach(c=>{const L=ledger(c);L.charges.forEach(x=>{if(x.y===y&&x.due){exp+=x.amount;alloc+=x.paid;}});
     const a=aging(c);ag.a+=a.a;ag.b+=a.b;ag.c+=a.c;});
   const rate=exp?Math.round(alloc/exp*100):0;
-  const rows=ST.properties.map(p=>{const Y=yields(p.id,y);const c=activeContractOf(p.id);
-    return `<tr><td><b>${esc(p.name)}</b>${p.myShare<100?`<small>سهم ${toFa(p.myShare)}٪</small>`:''}</td><td>${nf(collectedCash(p.id,y))}</td>
+  const rows=ST.properties.map(p=>{const q=appraisal(p),Y=q.day&&!q.stale?yields(p.id,y):null;const c=activeContractOf(p.id);
+    return `<tr><td><b>${esc(p.name)}</b><small>${appraisal(p).label}</small>${p.myShare<100?`<small>سهم ${toFa(p.myShare)}٪</small>`:''}</td><td>${nf(collectedCash(p.id,y))}</td>
     <td>${Y?toFa(Y.gross.toFixed(1))+'٪':'—'}</td><td>${Y&&Y.eff!=null?toFa(Y.eff.toFixed(1))+'٪':'—'}</td><td>${Y?toFa(Y.real.toFixed(1))+'٪':'—'}</td></tr>`;}).join('');
   const deps=depositsHeld();const depSum=deps.reduce((s,c)=>s+c.deposit,0);
   const pbs=partnerBalances(y);
@@ -729,7 +757,7 @@ function vReports(){
   </section>
   <h3 class="sec">بازده املاک</h3>
   <div class="tbl"><table><thead><tr><th>ملک</th><th>وصولی ${toFa(y)}</th><th>ناخالص</th><th>مؤثر</th><th>تحقق‌یافته</th></tr></thead><tbody>${rows||'<tr><td colspan="5">—</td></tr>'}</tbody></table></div>
-  <p class="note">ناخالص = اجارهٔ فعلی × ۱۲ ÷ ارزش. مؤثر = همان ÷ (ارزش − ودیعه). تحقق‌یافته = وصولی نقدی سال ÷ ارزش.</p>
+  <p class="note">محاسبه با ارزیابی معتبر فعلی انجام می‌شود. ناخالص = اجارهٔ فعلی × ۱۲ ÷ ارزش. مؤثر = همان ÷ (ارزش − ودیعه). تحقق‌یافته = وصولی نقدی سال ÷ ارزش.</p>
   <h3 class="sec">سنی‌بندی معوقات (امروز)</h3>
   <section class="aging"><div><small>تا ۳۰ روز</small><b>${nf(ag.a)}</b></div><div><small>۳۱ تا ۶۰ روز</small><b>${nf(ag.b)}</b></div><div class="${ag.c>0?'is-late':''}"><small>بیش از ۶۰ روز</small><b>${nf(ag.c)}</b></div></section>
   ${pbs.length?`<h3 class="sec">تسویه با شرکا (${toFa(y)})</h3><div class="list">${pbs.map(r=>`<div class="row col"><div class="rtop"><div class="rb"><b>${esc(r.partner)}</b><small>${r.props.map(esc).join('، ')}</small>
@@ -740,6 +768,9 @@ function vReports(){
 }
 
 // ---------------- Property sheet ----------------
+function appraisalToday(){
+  const t=today();$('p_asof_d').value=toFa(t.d);$('p_asof_m').value=t.m;$('p_asof_y').value=toFa(t.y);$('p_confirm').checked=true;
+}
 function openProp(id){
   const p=id?propOf(id):null;const c=p?activeContractOf(p.id):null;
   const old=p?contractsOfProp(p.id).filter(x=>x.status!=='active'):[];
@@ -747,8 +778,12 @@ function openProp(id){
   ${field('نام ملک','<input id="p_name" value="'+esc(p?p.name:'')+'" placeholder="مثلاً آپارتمان طبقه دوم">')}
   ${field('نشانی','<input id="p_addr" value="'+esc(p?p.address:'')+'">')}
   <div class="g2">${field('نوع',`<select id="p_type"><option value="res"${!p||p.type!=='com'?' selected':''}>مسکونی</option><option value="com"${p&&p.type==='com'?' selected':''}>تجاری</option></select>`)}
-  ${field('ارزش روز ملک (تومان)',money('p_val',p?p.value:0),'برای محاسبهٔ بازده')}</div>
-  <div class="g2">${field('سهم من (٪)',`<input id="p_share" inputmode="numeric" value="${toFa(p?p.myShare:100)}" oninput="$('p_partner_box').hidden=toLn(this.value)>=100">`)}
+  ${field('ارزش کل ملک (تومان)',money('p_val',p?p.value:0),'پیش از اعمال سهم مالکیت')}</div>
+  <label><input id="p_confirm" type="checkbox"> قیمت و تاریخ زیر را تأیید می‌کنم</label>
+  ${field('تاریخ ارزیابی',dateIn('p_asof',p?.valueDate||today()),'بدون تأیید، ویرایش مشخصات تاریخ قبلی را تغییر نمی‌دهد. قیمت تغییرکرده بدون تأیید، بدون تاریخ می‌ماند.')}
+  <button class="mini" type="button" onclick="appraisalToday()">قیمت را امروز بررسی کردم</button>
+  <label><input id="p_exclude"  type="checkbox" ${p?.excludeWealth?'checked':''}> خارج از سبد دارایی من (مثلاً فروخته‌شده یا صرفاً مدیریتی)</label>
+  <div class="g2">${field('سهم من (٪)',`<input id="p_share" inputmode="decimal" value="${toFa(p?p.myShare:100)}" oninput="$('p_partner_box').hidden=toLn(this.value)>=100">`)}
   ${field('نام شریک',`<input id="p_partner" value="${esc(p?p.partner:'')}">`)}</div>
   <div id="p_partner_box" ${!p||p.myShare>=100?'hidden':''}>${field('اجاره را چه کسی وصول می‌کند؟',`<select id="p_col"><option value="me"${!p||p.collector!=='partner'?' selected':''}>خودم</option><option value="partner"${p&&p.collector==='partner'?' selected':''}>شریک</option></select>`,'در پایان سال بر این اساس تسویه محاسبه می‌شود')}</div>
   <button class="btn pri" onclick="saveProp('${p?p.id:''}')">ذخیرهٔ ملک</button>
@@ -764,12 +799,23 @@ function openProp(id){
 }
 async function saveProp(id){
   const name=val('p_name').trim();if(!name)return errIn('p_name','نام ملک را وارد کنید');
-  const share=toLn(val('p_share'));if(!(share>0&&share<=100))return errIn('p_share','سهم باید بین ۱ تا ۱۰۰ باشد');
+  const share=Number(normDigits(val('p_share')).replace('٫','.').trim());if(!(share>0&&share<=100))return errIn('p_share','سهم باید بین ۱ تا ۱۰۰ باشد');
   const partner=val('p_partner').trim();if(share<100&&!partner)return errIn('p_partner','برای ملک مشاع، نام شریک را وارد کنید');
   const rec={name,address:val('p_addr').trim(),type:val('p_type'),value:toLn(val('p_val')),myShare:share,partner:share<100?partner:'',collector:share<100?val('p_col'):'me'};
+  const prev=id?propOf(id):null;
+  if(!/^[0-9]*$/.test(normDigits(val('p_val')).replace(/[,،٬\s]/g,'')))return errIn('p_val','قیمت را به تومان و بدون اعشار وارد کنید');
+  if(!Number.isSafeInteger(rec.value)||rec.value<0)return errIn('p_val','مبلغ معتبر وارد کنید');
+  rec.excludeWealth=$('p_exclude').checked;
+  rec.valueDate=prev&&prev.value===rec.value?prev.valueDate||null:null;
+  if($('p_confirm').checked){
+    if(!rec.value)return errIn('p_val','برای تأیید، قیمت ملک را وارد کنید');
+    const d=readDate('p_asof');
+    if(!d||cmpD(d,today())>0)return errIn('p_asof','تاریخ ارزیابی نامعتبر یا در آینده است');
+    rec.valueDate=d;
+  }
   let pid=id;
   if(id) Object.assign(propOf(id),rec); else {pid=uid();ST.properties.push({id:pid,note:'',...rec});}
-  await sv();ntf('ملک ذخیره شد');render();openProp(pid);
+  await sv();ntf('ملک ذخیره شد');render();openProp(pid);if(propertyEnabled())ghDepPublish();
 }
 function askDelProp(id){
   const n=contractsOfProp(id).length;
@@ -1305,14 +1351,53 @@ function ghSchedule(){if(!ghOn())return;clearTimeout(ghTimer);ghTimer=setTimeout
 // v1.10: publish deposits held to amlak-status.json so «سرمایه» can compare with its own deposit records
 // (deposits collected by a partner are listed but not counted — they never reached your accounts)
 function depStatus(){const L=depositsHeld().map(c=>{const p=propOf(c.propertyId);const prt=!!(p&&p.collector==='partner');
-  return{n:tenName(c)+' — '+propName(c)+(prt?` (نزد ${p.partner||'شریک'}؛ در جمع نیست)`:''),dep:c.deposit,prt:prt?1:0};});
+  return{n:prt?'نزد شریک · خارج از جمع':'نزد مالک',dep:c.deposit,prt:prt?1:0};});
   return{deposits:L.filter(x=>!x.prt).reduce((s,x)=>s+x.dep,0),list:L};}
-async function ghDepPublish(){
-  if(!ghOn())return false;const st=depStatus();const key=JSON.stringify(st);if(localStorage.getItem('amlak_dep_pub')===key)return true;
-  try{let sha;const g=await ghFetch('/contents/amlak-status.json');if(g.ok)sha=(await g.json()).sha;else if(g.status!==404)return false;
-    const p=await ghFetch('/contents/amlak-status.json',{method:'PUT',body:JSON.stringify({message:'املاک — ودیعه‌ها',content:b2s(new TextEncoder().encode(JSON.stringify({v:1,at:Date.now(),...st}))),sha})});
-    if(p.ok){localStorage.setItem('amlak_dep_pub',key);return true;}}catch(e){}
-  return false;}
+function propertyKey(){const c=ghCfg();return 'amlak_property_v1:'+c.owner+'/'+c.repo;}
+function propertyEnabled(){return ghOn()&&localStorage.getItem(propertyKey())==='yes';}
+async function togglePropertyBridge(){
+  if(!ghOn())return ntf('برای ارسال، اتصال خصوصی GitHub باید فعال باشد.');
+  const enabled=propertyEnabled(),cfg=ghCfg();
+  if(!enabled&&!confirm('جمع ارزش سهم، تعداد و قدیمی‌ترین تاریخ معتبر بدون نام و نشانی برای سرمایه در فایل وضعیت مخزن خصوصی '+cfg.owner+'/'+cfg.repo+' ثبت شود؟ فایل وضعیت رمز جداگانه ندارد و سابقهٔ GitHub باقی می‌ماند.'))return;
+  localStorage.setItem(propertyKey(),enabled?'no':'yes');render();await publishPropertyNow();
+}
+async function publishPropertyNow(){
+  ntf(await ghDepPublish(true)?'وضعیت ارسال شد':'ارسال تأیید نشد. خصوصی بودن مخزن و نسخهٔ دفتر را بررسی کنید.');
+}
+let depPublishing=false;
+async function ghDepPublish(manual=false){
+  if(!ghOn()||depPublishing)return false;
+  depPublishing=true;
+  try{
+    const dest=propertyKey(),stamp=dest+':time',last=dest+':last',st=depStatus();
+    if(propertyEnabled())st.portfolio=propertySummary();
+    const digest=async obj=>b2s(new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(JSON.stringify(obj)))));
+    const key=await digest(st),prev=localStorage.getItem(last);
+    if(!manual&&prev===key&&Date.now()-Number(localStorage.getItem(stamp))<86400000)return true;
+    const repo=await ghFetch('');
+    if(!repo.ok||(await repo.json()).private!==true||propertyKey()!==dest)return false;
+    let sha;const g=await ghFetch('/contents/amlak-status.json');
+    if(g.ok){
+      const remote=await g.json();sha=remote.sha;
+      const {v,at,...body}=JSON.parse(new TextDecoder().decode(s2b(remote.content)));
+      if(v!==1||!Number.isSafeInteger(at)||at>Date.now()+300000)return false;
+      const hash=await digest(body);
+      if(hash!==key&&hash!==prev){
+        const legacy=!prev&&!body.portfolio&&body.deposits===st.deposits&&Array.isArray(body.list)&&
+          JSON.stringify(body.list.map(x=>[x.dep,x.prt]))===JSON.stringify(st.list.map(x=>[x.dep,x.prt]));
+        if(!legacy&&(!manual||!confirm('وضعیت مخزن با این دستگاه متفاوت است. پس از بررسی، نسخهٔ این دستگاه جایگزین شود؟')))return false;
+      }
+    }else if(g.status!==404)return false;
+    if(dest!==propertyKey()||propertyEnabled()!==!!st.portfolio)return false;
+    const latest=depStatus();if(propertyEnabled())latest.portfolio=propertySummary();
+    if(await digest(latest)!==key)return false;
+    const p=await ghFetch('/contents/amlak-status.json',{method:'PUT',body:JSON.stringify({message:'املاک — وضعیت تجمیعی',content:b2s(new TextEncoder().encode(JSON.stringify({v:1,at:Date.now(),...st}))),sha})});
+    if(!p.ok)return false;
+    localStorage.setItem(last,key);localStorage.setItem(stamp,String(Date.now()));localStorage.removeItem('amlak_dep_pub');return true;
+  }catch{return false;}finally{depPublishing=false;}
+}
+document.addEventListener('visibilitychange',()=>{if(!document.hidden){if(TAB==='props')render();ghDepPublish();}});
+window.addEventListener('online',()=>ghDepPublish());
 function ghStatusText(){if(!ghOn())return 'غیرفعال — بدون VPN کار می‌کند';const c=ghCfg();const l=+localStorage.getItem(GH_LAST)||0;
   return `فعال — ${c.owner}/${c.repo}${c.pass?'، رمزنگاری‌شده':''}؛ `+(l?'آخرین پشتیبان '+new Date(l).toLocaleString('fa-IR'):'هنوز پشتیبانی ثبت نشده');}
 function openGhSheet(){
@@ -1332,7 +1417,7 @@ function openGhSheet(){
 async function saveGh(){const c={owner:val('gh-owner').trim(),repo:val('gh-repo').trim(),token:val('gh-token').trim(),pass:val('gh-pass')};
   if(!c.owner||!c.repo||!c.token)return ntf('نام کاربری، ریپو و توکن را وارد کنید');
   localStorage.setItem(GH_KEY,JSON.stringify(c));ntf('آزمایش اتصال…');if(await ghBackup(false))openGhSheet();}
-function ghOff(){if(!confirm('پشتیبان GitHub روی این دستگاه غیرفعال شود؟'))return;localStorage.removeItem(GH_KEY);localStorage.removeItem(GH_LAST);openSettings();}
+function ghOff(){if(!confirm('پشتیبان GitHub روی این دستگاه غیرفعال شود؟'))return;localStorage.removeItem(propertyKey());localStorage.removeItem(GH_KEY);localStorage.removeItem(GH_LAST);openSettings();}
 async function ghHist(){const b=$('gh-hist');b.innerHTML='<p class="dim">در حال دریافت…</p>';
   try{const r=await ghFetch('/commits?path='+GH_FILE+'&per_page=15');if(!r.ok)throw new Error(ghErr(r));const H=await r.json();
     b.innerHTML=H.length?`<div class="list">${H.map(h=>`<button class="row tap" onclick="ghRestore('${h.sha}')"><div class="rb"><b>${esc(new Date(h.commit.committer.date).toLocaleString('fa-IR'))}</b><small>${esc(h.commit.message)}</small></div></button>`).join('')}</div>`:'<p class="dim">هنوز نسخه‌ای وجود ندارد</p>';
