@@ -2430,9 +2430,9 @@ const BookPort=(()=>{
    return 'matched';
  }
  function send(data){
-   const props=ST.properties.map(p=>({id:p.id,name:(p.alias||p.name||'ملک').slice(0,48),archived:!!p.excludeWealth,
+   const props=ST.properties.map(p=>({id:p.id,name:String(p.alias||p.name||'ملک').slice(0,48),archived:!!p.excludeWealth,
     share:ownership(p).myShare,history:(p.history||[]).map(h=>[h.from?[h.from.y,h.from.m,h.from.d]:null,h.owner.myShare])}));
-   const ack=Object.entries(receipts()).map(([id,x])=>[id,status(id,x,data?.inbox||[])]);
+   const ack=Object.entries(receipts()).map(([id,x])=>[id,status(id,x,data?.inbox||[]),x.sig]);
    const review=ST.contracts.some(needsReview);
    return {props,ack,status:review?null:{...depStatus(),portfolio:propertyEnabled()?propertySummary():null}};
  }
@@ -2456,10 +2456,31 @@ const BookPort=(()=>{
    const l=Suite.current(),items=l?.data?.inbox||[];
    return Object.entries(receipts()).filter(([id,x])=>(!pid||pid===x.pid)&&status(id,x,items)==='conflict');
  }
+
+ async function review(id){
+   const x=receipts()[id],l=Suite.current();
+   if(!x||!l||Suite.failed()||!l.read||Date.now()-l.remoteAt>86400000)return ntf('ابتدا هر دو اپ را به‌روز کنید');
+   const b=l.data.inbox.find(y=>y.id===id);
+   const c=ctrOf(x.cid),row=c&&[...paymentsOf(c.id),...depositMoves(c)].find(y=>y.bankId===id);
+   if(row){
+     if(!b||b.pid!==c.propertyId||row.amount!==b.a||b.kind==='deposit'&&b.dir!==row.dir||Math.abs(dayNum(row.date)-dayNum(b.date))>3)
+       return ntf('مبلغ، تاریخ یا ملک متفاوت است. ثبت قبلی را در صورت‌حساب قرارداد و سرمایه بررسی کنید.');
+     if(!confirm('ارتباط این ثبت با سند اصلاح‌شده تأیید شود؟ مبلغ یا تاریخ تغییر نمی‌کند.'))return;
+     record(b,c.id);
+   }else if(b){
+     if(!confirm('ثبت قبلی در قرارداد پیدا نشد. واریز دوباره در صف تطبیق قرار بگیرد؟'))return;
+     delete ST.bankReviews[id];delete ST.bridgeDone[id];if(!ST.bridge.some(x=>x.id===id))ST.bridge.push({...b,suite:true});
+   }else{
+     if(!confirm('هر دو ثبت حذف شده‌اند. بررسی مغایرت پایان یابد؟'))return;
+     delete ST.bankReviews[id];
+   }
+   await sv();render();Suite.schedule();
+ }
+
  function summary(l){
    const bad=issues(),pending=ST.bridge.filter(x=>x.suite).length;
    return `${toFa(pending)} مورد در انتظار تطبیق در «امروز»${ST.contracts.some(needsReview)?' · گزارش ودیعه و ارزش تا بررسی ودیعه‌های قدیمی متوقف است':''}
-   ${bad.map(([,x])=>`<p class="owe">تغییر یا حذف پس از تطبیق · ${esc(propOf(x.pid)?.name||'ملک قبلی')} · ${nf(x.a)} · ${fmtD(x.date)}. با صورت‌حساب بررسی کنید. ثبت قبلی خودکار تغییر نکرد.</p>`).join('')}`;
+   ${bad.map(([id,x])=>`<p class="owe">تغییر یا حذف پس از تطبیق · ${esc(propOf(x.pid)?.name||'ملک قبلی')} · ${nf(x.a)} · ${fmtD(x.date)}. با صورت‌حساب بررسی کنید. ثبت قبلی خودکار تغییر نکرد. ${safeId(id)?`<button class="btn" onclick="BookPort.review('${id}')">بررسی دوباره</button>`:''}</p>`).join('')}`;
  }
  function costs(p,legacy){
    const l=Suite.current();
@@ -2474,7 +2495,7 @@ const BookPort=(()=>{
    return `<details class="invest-more"><summary>اجارهٔ کل ملک تا امروز · ${all.length?'معوق '+nf(sum('overdue')):'بدون قرارداد'}</summary>
    ${all.length?`همهٔ قراردادها تا ${fmtD(today())} · تومان<br>سررسیدشده ${nf(sum('dueTotal'))} · دریافت‌شده ${nf(sum('totalPaid'))} · پیش‌دریافت ${nf(sum('advance'))}`:'هنوز اجاره‌ای ثبت نشده است.'}</details>`;
  }
- return {side:'catalog',live:()=>!!lastGood&&!writeBlocked&&ghOn(),ready:async()=>{await writeQueue;await currentBook();},
+ return {side:'catalog',review,live:()=>!!lastGood&&!writeBlocked&&ghOn(),ready:async()=>{await writeQueue;await currentBook();},
    send,receive,sent:async()=>{},record,summary,costs,todayReport,repaint(){if(TAB==='props'||TAB==='today')render();}};
 })();
 
@@ -2502,7 +2523,7 @@ const Suite=(()=>{
     <div>${BookPort.summary(link)}</div>
     <button type="button" class="btn btns" onclick="Suite.sync(true)" ${busy?'disabled':''}>به‌روزرسانی دوطرفه</button>
     <button type="button" class="btn btns" onclick="Suite.off()" ${busy?'disabled':''}>قطع اتصال سبد در این دستگاه</button>`:
-    `<p>یک مخزن خصوصی GitHub در هر دو اپ تنظیم کنید. با اجازهٔ شما، نام کوتاه، سهم و تغییرات ملک‌ها، جمع ودیعه، وضعیت تطبیق و تراکنش‌های انتخابی رمزگذاری می‌شوند. نام مستأجر، نشانی، حساب و پیامک منتقل نمی‌شوند. از نام غیرحساس استفاده کنید.</p>
+    `<p>یک مخزن خصوصی GitHub در هر دو اپ تنظیم کنید. با اجازهٔ شما، نام کوتاه یا در نبود آن نام ملک، سهم و تغییرات ملک‌ها، جمع ودیعه، وضعیت تطبیق و تراکنش‌های انتخابی رمزگذاری می‌شوند. نام مستأجر، نشانی، حساب و پیامک منتقل نمی‌شوند. از نام غیرحساس استفاده کنید.</p>
     ${owner?'':'<input id="book-key" aria-label="کد سبد از املاک" placeholder="C1-…" type="password" autocomplete="off" dir="ltr">'}
     <button type="button" class="btn btns" onclick="Suite.pair()" ${busy?'disabled':''}>${owner?'ساخت کد سبد برای سرمایه':'اتصال با کد سبد از املاک'}</button>`}
     ${code?`<p>کد محرمانه را اکنون در سرمایه ← بیشتر ← املاک وارد کنید. بعد از بستن، دوباره نشان داده نمی‌شود.</p>
@@ -2528,6 +2549,7 @@ const Suite=(()=>{
    try{
      const next={...await CostLink.derive('P1-'+token.slice(3)),dest};
      const first=await CostLink.read(channel(next,peer));
+     if(!owner&&first&&(first.rows?.[0]?.side!=='catalog'||first.rows[0].v!==2))throw Error('کد یا نسخهٔ فهرست معتبر نیست');
      if(!owner&&!first)throw Error('فهرست پیدا نشد. مخزن و کد را بررسی کنید');
      if(await CostLink.read(channel(next,side)))throw Error('این کد دستگاه فرستنده دارد. برای تغییر دستگاه ابتدا ارتباط قبلی را قطع و کد جدید بسازید');
      if(!BookPort.live()||dest!==CostLink.destination())throw Error('اتصال تغییر کرد');
@@ -2543,7 +2565,7 @@ const Suite=(()=>{
  async function sync(manual=false){
    if(!link)return false;
    if(busy){again=true;return false;}
-   if(!manual&&document.hidden)return false;
+   if(!manual&&(document.hidden||!BookPort.live()))return false;
    busy=true;paint();
    const l=link,guard=()=>{if(!BookPort.live()||CostLink.destination()!==l.dest||l!==link)throw Error('اتصال یا دفتر تغییر کرده است');};
    try{
