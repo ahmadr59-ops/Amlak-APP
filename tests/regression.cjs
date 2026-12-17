@@ -16,6 +16,10 @@ assert.match(root,/^\/[a-zA-Z0-9_/-]*$/);
  await p.goto('http://127.0.0.1:8250'+root);
  await p.waitForFunction(()=>!!document.querySelector('#hdate').textContent);
  await p.evaluate(()=>navigator.serviceWorker.ready.then(()=>true));
+ const release=await p.evaluate(()=>APP_VERSION);
+ assert.match(release,/^v[0-9]+[.][0-9]+[.][0-9]+$/);
+ assert.ok((await p.evaluate(()=>caches.keys())).includes('amlak-'+release.replaceAll('.','-')));
+ console.log('release and offline cache match',release);
  const passed=await p.evaluate(async()=>{
   initFirebase=async()=>false;
   const results=[];
@@ -144,7 +148,7 @@ assert.match(root,/^\/[a-zA-Z0-9_/-]*$/);
  console.log(passed.length,'assertions passed',passed);
  await ctx.setOffline(true);await p.reload();
  await p.waitForFunction(()=>!!document.querySelector('#hdate').textContent);
- assert.deepEqual(await p.evaluate(()=>[APP_VERSION,ST.payments.length,ST.bridge.length]),['v1.13',1,1]);
+ assert.deepEqual(await p.evaluate(()=>[APP_VERSION,ST.payments.length,ST.bridge.length]),['v1.14.0',1,1]);
  assert.deepEqual(errors,[]);console.log('offline reload passed');
  }finally{await browser.close();}
 })().catch(err=>{console.error(err);process.exitCode=1;});
