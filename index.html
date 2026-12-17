@@ -192,6 +192,16 @@ input:not([type=checkbox]):not([type=radio]):not([type=file]),select,textarea{fo
 .ygrid{display:grid;grid-template-columns:repeat(6,1fr);gap:8px 4px;margin-top:10px;width:100%}
 .mcell.cur em{font-weight:900;color:var(--ink,#1C2B45);text-decoration:underline;text-underline-offset:3px}
 .legend{display:flex;gap:6px;align-items:center;flex-wrap:wrap}.legend .cell{flex:none;width:14px;height:14px;display:inline-block;margin-inline-start:6px}
+.invest-more{margin-top:14px;border:1px solid var(--line);border-radius:14px;padding:0 12px 8px;background:var(--card);overflow-wrap:anywhere}
+.invest-more summary{cursor:pointer;padding:13px 0 7px;font-size:14px;font-weight:800;color:var(--pri);min-height:44px}
+.invest-more[open] summary{margin-bottom:10px}
+.iv-line{display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;font-size:14px;padding:8px 0;border-bottom:1px solid var(--line)}
+.iv-chart{color:var(--pri);margin-top:14px}
+.iv-chart svg{width:100%;display:block}
+#portfolio .note,.invest-more .note{color:var(--t2)}
+#portfolio small{overflow-wrap:anywhere}
+#portfolio .seg button{min-height:44px}
+#pair-token{font-family:monospace;width:100%;padding:12px;border:1px solid var(--line);background:var(--paper)}
 </style>
 </head>
 <body>
@@ -224,7 +234,7 @@ input:not([type=checkbox]):not([type=radio]):not([type=file]),select,textarea{fo
 //   • Guarantee cheques are never payments.
 //   • Partner settlement is on a CASH basis per Jalali year.
 // ============================================================
-const APP_VERSION='v1.12';
+const APP_VERSION='v1.13';
 const FA='۰۱۲۳۴۵۶۷۸۹';
 const MFA=['فروردین','اردیبهشت','خرداد','تیر','مرداد','شهریور','مهر','آبان','آذر','دی','بهمن','اسفند'];
 const MSH=['فرو','ارد','خرد','تیر','مرد','شهر','مهر','آبا','آذر','دی','بهم','اسف'];
@@ -632,6 +642,7 @@ function validated(s){
     const rows=s[k];
     if(!Array.isArray(rows)||rows.some(x=>!x||!x.id||!safeId(x.id))||new Set(rows.map(x=>x.id)).size!==rows.length)throw Error('شناسه یا ساختار دفتر نامعتبر است');
   }
+  for(const p of s.properties)Portfolio.validate(p);
   for(const c of s.contracts){
     if(!byId(s.properties,c.propertyId)||!byId(s.tenants,c.tenantId)||!c.periods?.length||
       c.periods.some(p=>!(p.dur>=1&&p.dur<=60&&p.rent>=0&&p.sm>=0&&p.sm<12)))throw Error('قرارداد ناقص است');
@@ -712,7 +723,7 @@ function sv(noCloud){
 // ---------------- Small UI helpers ----------------
 function ntf(m){const t=$('toast');t.textContent=m;t.classList.add('on');clearTimeout(ntf._t);ntf._t=setTimeout(()=>t.classList.remove('on'),2600);}
 function openSheet(html){$('sheet').innerHTML=html;$('ov').classList.add('on');}
-function closeSheet(){$('ov').classList.remove('on');}
+function closeSheet(){$('pair-token')?.remove();$('ov').classList.remove('on');}
 function fmtIn(el){const v=toLn(el.value);el.value=v?nf(v):'';}
 function money(id,v,ph){return `<input id="${id}" inputmode="numeric" autocomplete="off" placeholder="${ph||'۰'}" value="${v?nf(v):''}" oninput="fmtIn(this)">`;}
 function dateIn(id,d){d=d||today();return `<div class="dt"><input id="${id}_d" inputmode="numeric" value="${toFa(d.d)}" aria-label="روز"><select id="${id}_m" aria-label="ماه">${MFA.map((n,i)=>`<option value="${i}"${i===d.m?' selected':''}>${n}</option>`).join('')}</select><input id="${id}_y" inputmode="numeric" value="${toFa(d.y)}" aria-label="سال"></div>`;}
@@ -844,6 +855,7 @@ function vProps(){
       <div class="pr">${c?`<b>${nf(currentRent(c))}</b><small>تومان در ماه</small>`:''}</div></header>
       <p class="dim">${appraisal(p).label}${appraisal(p).day?' · سهم من '+nf(appraisal(p).share)+' تومان':''}</p>
       ${share?`<div class="chips">${share}</div>`:''}
+      <button class="btn" onclick="event.stopPropagation();Portfolio.show('${p.id}')">ارزش و بازده ملک ‹</button>
       ${c?monthStrip(c,today()):''}
       ${L&&L.balance>0?`<p class="owe">معوق: ${nf(L.balance)} تومان</p>`:L&&L.balance<0?`<p class="adv">پیش‌پرداخت: ${nf(-L.balance)} تومان</p>`:''}
     </article>`;}).join('');
@@ -908,10 +920,12 @@ function vReports(){
     <div><small>نرخ وصول اجارهٔ سررسیدشده</small><b>${toFa(rate)}٪</b></div>
     <div><small>ودیعه‌های نزد مالک</small><b>${nf(depSum)}</b></div>
   </section>
-  <h3 class="sec">بازده املاک</h3>
+  ${Portfolio.comparison()}
+  ${Portfolio.forecast()}
+  <details class="invest-more"><summary>وصولی سال و نسبت به قیمت فعلی</summary>
   <div class="tbl"><table><thead><tr><th>ملک</th><th>وصولی ${toFa(y)}</th><th>ناخالص</th><th>مؤثر</th><th>تحقق‌یافته</th></tr></thead><tbody>${rows||'<tr><td colspan="5">—</td></tr>'}</tbody></table></div>
   <p class="note">محاسبه با ارزیابی معتبر فعلی انجام می‌شود. ناخالص = اجارهٔ فعلی × ۱۲ ÷ ارزش. مؤثر = همان ÷ (ارزش − ماندهٔ ودیعهٔ دریافتی). تحقق‌یافته = وصولی نقدی سال ÷ ارزش.</p>
-  <h3 class="sec">سنی‌بندی معوقات (امروز)</h3>
+  </details><h3 class="sec">سنی‌بندی معوقات (امروز)</h3>
   <section class="aging"><div><small>تا ۳۰ روز</small><b>${nf(ag.a)}</b></div><div><small>۳۱ تا ۶۰ روز</small><b>${nf(ag.b)}</b></div><div class="${ag.c>0?'is-late':''}"><small>بیش از ۶۰ روز</small><b>${nf(ag.c)}</b></div></section>
   ${pbs.length?`<h3 class="sec">تسویه با شرکا (${toFa(y)})</h3><div class="list">${pbs.map(r=>`<div class="row col"><div class="rtop"><div class="rb"><b>${esc(r.partner)}</b><small>${r.props.map(esc).join('، ')}</small>
       <small>طلب من از او: ${nf(r.fromPartner)}، بدهی من به او: ${nf(r.toPartner)}، تسویه‌شده: ${nf(r.settledIn-r.settledOut)}</small></div>
@@ -936,6 +950,7 @@ function openProp(id){
   <label><input id="p_confirm" type="checkbox"> قیمت و تاریخ زیر را تأیید می‌کنم</label>
   ${field('تاریخ ارزیابی',dateIn('p_asof',p?.valueDate||today()),'بدون تأیید، ویرایش مشخصات تاریخ قبلی را تغییر نمی‌دهد. قیمت تغییرکرده بدون تأیید، بدون تاریخ می‌ماند.')}
   <button class="mini" type="button" onclick="appraisalToday()">قیمت را امروز بررسی کردم</button>
+  ${Portfolio.fields(p)}
   <label><input id="p_exclude"  type="checkbox" ${p?.excludeWealth?'checked':''}> خارج از سبد دارایی من (مثلاً فروخته‌شده یا صرفاً مدیریتی)</label>
   <div class="g2">${field('سهم من (٪)',`<input id="p_share" inputmode="decimal" value="${toFa(p?p.myShare:100)}" oninput="$('p_partner_box').hidden=toLn(this.value)>=100">`)}
   ${field('نام شریک',`<input id="p_partner" value="${esc(p?p.partner:'')}">`)}</div>
@@ -968,6 +983,7 @@ async function saveProp(id){
     if(!d||cmpD(d,today())>0)return errIn('p_asof','تاریخ ارزیابی نامعتبر یا در آینده است');
     rec.valueDate=d;
   }
+  try{if(!Portfolio.prepare(prev,rec))return;}catch(e){return ntf(e.message);}
   let pid=id;
   if(id){
     if(JSON.stringify(ownership(prev))!==JSON.stringify(ownership(rec))){
@@ -984,7 +1000,7 @@ async function saveProp(id){
 function askDelProp(id){
   const n=contractsOfProp(id).length;
   openSheet(`${sheetHead('حذف ملک')}<p>این ملک${n?` همراه ${toFa(n)} قرارداد و همهٔ پرداخت‌ها و چک‌هایش`:''} حذف می‌شود. این کار برگشت‌پذیر نیست.</p>
-  <button class="btn danger" onclick="delProperty('${id}');sv().then(()=>{closeSheet();render();ntf('ملک حذف شد');})">حذف شود</button><button class="btn" onclick="openProp('${id}')">انصراف</button>`);
+  <button class="btn danger" onclick="delProperty('${id}');sv().then(()=>{Portfolio.forget('${id}').catch(()=>ntf('پاک‌سازی اتصال را بررسی کنید'));closeSheet();render();ntf('ملک حذف شد');})">حذف شود</button><button class="btn" onclick="openProp('${id}')">انصراف</button>`);
 }
 
 function needsReview(c){return !c.reviewed&&depositMoves(c).some(x=>x.legacy);}
@@ -1002,7 +1018,7 @@ function openDeposit(cid,edit=''){
     <div class="list">${moves.map(m=>`<button class="row tap" onclick="openDeposit('${cid}','${m.id}')">
     <div class="rb"><b>${m.dir==='in'?'دریافت':'بازپرداخت'} · ${nf(m.amount)}</b>
     <small>${fmtD(m.date)} · ${m.holder==='me'?'خودم':'شریک'} ${m.bankId?'· سرمایه':m.legacy?'· قدیمی':''}</small></div>‹</button>`).join('')}</div>
-    <h3 class="sec">${x?'اصلاح گردش':'گردش جدید'}</h3>
+    <details class="invest-more" ${x?'open':''}><summary>${x?'اصلاح گردش':'+ ثبت دریافت یا بازپرداخت ودیعه'}</summary>
     ${x?.bankId?'<p class="note">این ردیف به تراکنش بانکی متصل است.</p>':`
     <div class="g2">${field('عملیات',`<select id="d_dir"><option value="in">دریافت</option><option value="out" ${(x?x.dir==='out':c.status==='ended')?'selected':''}>بازپرداخت</option></select>`)}
     ${field('طرف',`<select id="d_holder"><option value="me">خودم</option><option value="partner" ${x?.holder==='partner'?'selected':''}>شریک</option></select>`)}</div>
@@ -1010,7 +1026,7 @@ function openDeposit(cid,edit=''){
     ${field('تاریخ',dateIn('d_date',x?.date))}
     <button class="btn pri" onclick="saveMove('${cid}','${edit}')">ذخیرهٔ گردش</button>`}
     ${x?`<button class="btn danger" onclick="saveMove('${cid}','${edit}',true)">حذف ثبت از املاک</button>`:''}
-    <button class="btn" onclick="openStatement('${cid}')">صورت‌حساب</button>`);
+    </details><button class="btn" onclick="openStatement('${cid}')">صورت‌حساب</button>`);
 }
 async function confirmMoves(cid){
   const c=ctrOf(cid);
@@ -1349,6 +1365,9 @@ async function applyImport(){
 async function boot(){
   try{await loadState();}catch(e){writeBlocked=true;$('view').innerHTML=`<p class="owe">${esc(e.message)} اطلاعات دستگاه را پاک نکنید.</p>`;return;}
   await loadGh();applyTheme();
+  Portfolio.load().catch(()=>{});
+  window.addEventListener('online',()=>Portfolio.refresh().catch(()=>{}));
+  document.addEventListener('visibilitychange',()=>Portfolio.refresh().catch(()=>{}));
   if(window.matchMedia) matchMedia('(prefers-color-scheme: dark)').addEventListener('change',()=>{if(ST.settings.theme==='auto')applyTheme();});
   const t=today();$('hdate').textContent=`${t.wd||''} ${fmtD(t)}`;
   render();
@@ -1635,7 +1654,7 @@ async function ghEnc(obj,pass){const salt=crypto.getRandomValues(new Uint8Array(
 async function ghDec(e,pass){const pt=await crypto.subtle.decrypt({name:'AES-GCM',iv:s2b(e.iv)},await ghKey(pass,s2b(e.salt),'decrypt',e.iterations===600000?600000:50000),s2b(e.data));return JSON.parse(new TextDecoder().decode(pt));}
 function ghFetch(path,opt,c=ghCfg()){opt=opt||{};
   const h={'Authorization':'Bearer '+c.token,'Accept':opt.accept||'application/vnd.github+json','X-GitHub-Api-Version':'2022-11-28'};if(opt.body)h['Content-Type']='application/json';
-  return fetch('https://api.github.com/repos/'+encodeURIComponent(c.owner)+'/'+encodeURIComponent(c.repo)+path,{method:opt.method||'GET',cache:'no-store',redirect:'error',credentials:'omit',headers:h,body:opt.body});}
+  return fetch('https://api.github.com/repos/'+encodeURIComponent(c.owner)+'/'+encodeURIComponent(c.repo)+path,{method:opt.method||'GET',cache:'no-store',redirect:'error',credentials:'omit',signal:opt.signal,headers:h,body:opt.body});}
 function ghErr(r){return r.status===401?'توکن نامعتبر یا منقضی است':r.status===403?'توکن اجازهٔ نوشتن در این ریپو را ندارد':r.status===404?'ریپو پیدا نشد یا توکن به آن دسترسی ندارد':'خطای GitHub ('+r.status+')';}
 async function ghBackup(silent){
   if(!ghOn()||ghBusy||writeBlocked)return false;
@@ -1802,6 +1821,489 @@ async function ghRestore(sha){
     await dbSet('state_before_gh_restore',JSON.parse(JSON.stringify(ST)));
     ST=validated(d);applyTheme();await sv('restore');closeSheet();render();ntf('بازیابی از GitHub انجام شد');
   }catch(e){ntf('بازیابی GitHub: '+(e.message||'اتصال برقرار نشد'));}}
+
+// Expense link. One independent AES key per property, kept outside the book.
+// A new pairing creates a new file. File names never contain a property name or ID.
+const CostLink=(()=>{
+ const encoder={encode:s=>new TextEncoder().encode(s)},decoder={decode:b=>new TextDecoder().decode(b)};
+ const b64=a=>btoa(Array.from(new Uint8Array(a),v=>String.fromCharCode(v)).join(''));
+ const bytes=t=>Uint8Array.from(atob(t),c=>c.charCodeAt(0));
+ const encode=a=>b64(a).replace(/\+/g,'-').replace(/\//g,'_').replace(/=+$/,'');
+ async function derive(code){
+   if(!/^P1-[A-Za-z0-9_-]{43}$/.test(code))throw Error('کد اتصال را کامل وارد کنید');
+   const raw=bytes(code.slice(3).replace(/-/g,'+').replace(/_/g,'/')+'=');
+   if(encode(raw)!==code.slice(3))throw Error('کد اتصال نامعتبر است');
+   const ref=encode(await crypto.subtle.digest('SHA-256',raw)).slice(0,22);
+   const key=await crypto.subtle.importKey('raw',raw,'AES-GCM',false,['encrypt','decrypt']);
+   return {ref,key};
+ }
+ function destination(){
+   const c=ghCfg();
+   if(!c.token||!c.owner||!c.repo)return '';
+   return (c.owner+'/'+c.repo).toLowerCase();
+ }
+ async function request(dest,path,body){
+   if(!dest||dest!==destination())throw Error('اتصال خصوصی GitHub را بررسی کنید');
+   const ctl=new AbortController(),timer=setTimeout(()=>ctl.abort(),16000);
+   try{
+     const r=await ghFetch(path,{costLink:true,signal:ctl.signal,...(body?{method:'PUT',body:JSON.stringify(body)}:{})});
+     if(dest!==destination())throw Error('مقصد تغییر کرد');
+     if(!r.ok){
+       if(!body&&path&&r.status===404)return null;
+       throw Error(ghErr(r));
+     }
+     return await r.json();
+   }finally{clearTimeout(timer);}
+ }
+ const file=link=>'/contents/amlak-cost-'+link.ref+'.json';
+ async function read(link){
+   const repo=await request(link.dest,'');
+   if(repo.private!==true||repo.full_name?.toLowerCase()!==link.dest)throw Error('مخزن خصوصی تأیید نشد');
+   const f=await request(link.dest,file(link));
+   if(!f)return null;
+   if(!f.sha||!f.content||f.content.length>1200000)throw Error('فایل هزینه‌ها معتبر نیست');
+   const env=JSON.parse(decoder.decode(bytes(f.content)));
+   if(env.v!==1)throw Error('نسخهٔ فایل هزینه پشتیبانی نمی‌شود');
+   const plain=await crypto.subtle.decrypt({name:'AES-GCM',iv:bytes(env.iv),additionalData:encoder.encode(link.ref)},link.key,bytes(env.data));
+   const obj=JSON.parse(decoder.decode(plain));
+   if(!Array.isArray(obj.rows)||!Number.isSafeInteger(obj.at)||obj.at<1||obj.at>Date.now()+300000||obj.unit!=='IRT')throw Error('زمان یا واحد هزینه نامعتبر است');
+   return {sha:f.sha,rows:obj.rows,at:obj.at};
+ }
+ async function seal(link,rows,at){
+   const iv=crypto.getRandomValues(new Uint8Array(12));
+   const data=await crypto.subtle.encrypt({name:'AES-GCM',iv,additionalData:encoder.encode(link.ref)},link.key,encoder.encode(JSON.stringify({unit:'IRT',at,rows})));
+   if(data.byteLength>480000)throw Error('حجم هزینه‌ها بیش از حد است');
+   return b64(encoder.encode(JSON.stringify({v:1,iv:b64(iv),data:b64(data)})));
+ }
+ return {derive,destination,request,file,read,seal,generate:()=> 'P1-'+encode(crypto.getRandomValues(new Uint8Array(32)))};
+})();
+
+// All property amounts are in tomans. A quotation never changes the book value.
+const Portfolio=(()=>{
+ const sources={unknown:'منبع ثبت نشده',deal:'معامله مشابه',expert:'کارشناس',estimate:'برآورد شخصی',ad:'آگهی',buy:'خرید'};
+ const iso=d=>jToG(d.y,d.m,d.d).toISOString().slice(0,10);
+ const pos=x=>Number.isSafeInteger(x)&&x>0;
+ const signed=x=>x==null?'—':nf(x);
+ const pct=x=>x==null?'—':toFa(x.toFixed(2))+'٪';
+ const amt=x=>x==null?'—':nf(x)+' تومان';
+ const num=x=>x==null?'—':x.toLocaleString('fa-IR',{maximumFractionDigits:2});
+ const ratio=(n,d)=>d>0&&n!=null?n/d*100:null;
+ const clean=d=>({y:d.y,m:d.m,d:d.d});
+ const priceCache='asset-quotes-v1',dayMs=86400000;
+ let quotes={},notice='',busy=false;
+ const costKey=p=>'cost-channel:'+p.id;
+ const positions=new Map(),warnings=new Map(),checks=new Map();
+ function timeline(p){
+   const rows=(p.prices||[]).map(x=>({...x}));
+   if(pos(p.value)&&validDay(p.valueDate)&&!rows.some(x=>!cmpD(x.date,p.valueDate)))
+     rows.push({date:clean(p.valueDate),value:p.value,source:'unknown'});
+   return rows.sort((a,b)=>cmpD(a.date,b.date));
+ }
+ function validate(p){
+   if(p.area!=null&&(!Number.isFinite(p.area)||p.area<0||p.area>1e8))throw Error('مساحت نامعتبر است');
+   if(p.prices!=null&&(!Array.isArray(p.prices)||p.prices.some(q=>!validDay(q.date)||!pos(q.value)||!Object.hasOwn(sources,q.source))||
+      new Set(p.prices.map(q=>iso(q.date))).size!==p.prices.length))throw Error('تاریخچهٔ ارزیابی معتبر نیست');
+   if(p.purchase&&(!validDay(p.purchase.date)||!pos(p.purchase.value)||p.purchase.fees!=null&&(!Number.isSafeInteger(p.purchase.fees)||p.purchase.fees<0)))throw Error('اطلاعات خرید نامعتبر است');
+   for(const row of [...(p.prices||[]),p.purchase].filter(Boolean)){
+     for(const k of ['usd','gold'])if(row[k]!=null&&!pos(row[k]))throw Error('نرخ واردشده معتبر نیست');
+   }
+ }
+ function rate(row,k){
+   if(row[k])return {value:row[k],source:'دستی'};
+   return quotes[iso(row.date)]?.[k]||null;
+ }
+ function convert(row,k){
+   const r=rate(row,k);
+   return r?row.value/r.value:null;
+ }
+ function validRate(k,v){return Number.isFinite(v)&&v>0&&v<1e12;}
+ function parseArchive(k,json){
+   const sym=k==='usd'?'USD_IRR_FREE':'GOLD_18K_IRR',m=json?.meta;
+   if(m?.symbol!==sym||m.currency!=='IRT'||m.unit!=='toman'||m.interval!=='1d'||!Array.isArray(json.data))throw Error('واحد نرخ نامعتبر است');
+   const out={},cut=iso(today());
+   for(const x of json.data){
+     const day=x.t_tehran?.slice(0,10);
+     if(!/^\d{4}-\d\d-\d\d$/.test(day)||!Number.isFinite(Date.parse(day))||new Date(day).toISOString().slice(0,10)!==day||day>=cut||!validRate(k,x.close)||!(x.low<=x.close&&x.close<=x.high)||x.quality?.length)continue;
+     out[day]={value:x.close,source:'آرشیو Iran Market'};
+   }
+   if(!Object.keys(out).length)throw Error('آرشیو خالی است');
+   return out;
+ }
+ function parseBoard(feed){
+   const day=iso(today()),at=feed?.updatedMs,out={};
+   if(feed?.v!==2||!Number.isSafeInteger(at)||at>Date.now()+300000||Date.now()-at>dayMs||
+       new Intl.DateTimeFormat('sv-SE',{timeZone:'Asia/Tehran'}).format(at)!==day)return out;
+   for(const [k,sym] of [['usd','USD'],['gold','GOLD18']]){
+     const q=feed.rates?.[sym];
+     if(q?.stale===false&&q.proxy===false&&q.fetchedMs===at&&q.source==='TGJU'&&validRate(k,q.toman))
+       out[k]={value:q.toman,source:'صرافی · TGJU',at};
+   }
+   return out;
+ }
+ function parseLatest(json){
+   const rows=Object.values(json.data.categories).flat(),out={};
+   for(const [k,sym] of [['usd','USD_IRR_FREE'],['gold','GOLD_18K_IRR']]){
+     const found=rows.filter(x=>x.symbol===sym),r=found[0],at=Date.parse(r?.timestamp);
+     if(found.length!==1||r.stale!==false||r.quality?.length||r.currency!=='IRR'||r.unit!==(k==='gold'?'gram':'unit')||
+        r.unit_size!==1||!['tgju','bonbast','alanchand'].includes(r.source)||!validRate(k,r.price)||
+        !Number.isFinite(at)||at>Date.now()+300000||Date.now()-at>dayMs||
+        new Intl.DateTimeFormat('sv-SE',{timeZone:'Asia/Tehran'}).format(at)!==iso(today()))continue;
+     out[k]={value:r.price/10,source:'Iran Market · '+r.source,at};
+   }
+   return out;
+ }
+ async function fetchJson(url){
+   const ctrl=new AbortController(),timer=setTimeout(()=>ctrl.abort(),16000);
+   try{
+     const r=await fetch(url,{credentials:'omit',cache:'no-store',referrerPolicy:'no-referrer',redirect:'error',signal:ctrl.signal});
+     if(!r.ok||Number(r.headers.get('content-length'))>4000000)throw Error();
+     return await r.json();
+   }finally{clearTimeout(timer);}
+ }
+ async function update(pid){
+   if(busy)return;
+   const mode=$('portfolio')?.dataset.mode||'last';busy=true;notice='در حال دریافت نرخ‌های عمومی…';show(pid,mode);
+   try{
+     const base='https://raw.githubusercontent.com/';
+     const [usd,gold,board,market]=await Promise.all([
+       fetchJson(base+'iran-market/iran-market.github.io/main/data/history/USD_IRR_FREE.json').then(j=>parseArchive('usd',j)).catch(()=>null),
+       fetchJson(base+'iran-market/iran-market.github.io/main/data/history/GOLD_18K_IRR.json').then(j=>parseArchive('gold',j)).catch(()=>null),
+       fetchJson(base+'ahmadr59-ops/Sarafi-APP/rates/rates.json').then(parseBoard).catch(()=>({})),
+       fetchJson(base+'iran-market/iran-market.github.io/main/data/latest.json').then(parseLatest).catch(()=>({}))
+     ]);
+     const next=JSON.parse(JSON.stringify(quotes));
+     for(const [k,days] of Object.entries({usd,gold}))for(const [date,q] of Object.entries(days||{})){
+       (next[date]??={})[k]=q;
+     }
+     const day=iso(today());next[day]??={};
+     for(const k of ['usd','gold']){
+       const q=market[k],s=board[k];
+       if(q&&s&&Math.abs(q.value/s.value-1)>0.05){
+         delete board[k];delete next[day][k];continue;
+       }
+       if(q&&(!s||q.at>s.at))board[k]=q;
+       if(board[k]&&!(next[day][k]?.at>board[k].at))next[day][k]=board[k];
+     }
+     if(!usd&&!gold&&!Object.keys(board).length)throw Error();
+     await dbSet(priceCache,next);quotes=next;
+     notice=(usd&&gold?'آرشیو دریافت شد. ':'آرشیو ناقص است. ')+(board.usd&&board.gold?'نرخ امروز دریافت شد.':'نرخ امروز کامل نیست. می‌توانید نرخ همان تاریخ را دستی وارد کنید.');
+   }catch{notice='دریافت نرخ کامل نشد. نرخ‌های ذخیره‌شده حفظ شدند.';}
+   finally{busy=false;if($('portfolio')?.dataset.pid===pid&&$('ov').classList.contains('on'))show(pid,mode);}
+ }
+ function manual(prefix){
+   return `<div class="g2">${field('دلار آزاد (تومان)',money(prefix+'_usd'))}${field('گرم طلای ۱۸ (تومان)',money(prefix+'_gold'))}</div>`;
+ }
+ function sourceSelect(id,selected){
+   return `<select id="${id}">${Object.entries(sources).filter(([k])=>k!=='buy').map(([k,v])=>`<option value="${k}" ${k===selected?'selected':''}>${v}</option>`).join('')}</select>`;
+ }
+ function fields(p){
+   const b=p?.purchase;
+   return `${field('منبع قیمت',sourceSelect('p_source',p?.valueDate?timeline(p).find(x=>!cmpD(x.date,p.valueDate))?.source:'unknown'))}
+   <details class="invest-more"><summary>مشخصات سرمایه‌گذاری و خرید</summary>
+   ${field('مساحت مفید (متر مربع)',`<input id="p_area" inputmode="decimal" value="${p?.area?esc(toFa(p.area)):''}">`)}
+   ${field('بهای خرید کل ملک (تومان)',money('p_buy',b?.value),'اگر بهای خرید معلوم نیست، خالی بگذارید.')}
+   ${field('تاریخ خرید',dateIn('p_bdate',b?.date||today()))}
+   ${field('هزینهٔ خرید کل ملک (تومان)',money('p_fees',b?.fees),'هزینه‌های جانبی خرید را دوباره در بهسازی منظور نکنید.')}
+   <label><input id="p_bok" type="checkbox" ${b?'checked':''}> قیمت و تاریخ خرید صحیح است</label>
+   </details>`;
+ }
+ function prepare(prev,rec){
+   const area=Number(normDigits(val('p_area')).replace('٫','.').trim());
+   if(!Number.isFinite(area)||area<0||area>1e8)throw Error('متراژ معتبر وارد کنید');
+   rec.area=area||null;
+   const buy=toLn(val('p_buy')),fees=toLn(val('p_fees')),date=readDate('p_bdate');
+   if(buy||fees){
+     if(!pos(buy)||!date||cmpD(date,today())>0||!$('p_bok').checked||!Number.isSafeInteger(fees)||fees<0||!Number.isSafeInteger(buy+fees))throw Error('قیمت و تاریخ خرید را بررسی و تأیید کنید');
+     rec.purchase={date,value:buy,fees,source:'buy'};
+     if(prev?.purchase&&!cmpD(prev.purchase.date,date))for(const k of ['usd','gold'])if(prev.purchase[k])rec.purchase[k]=prev.purchase[k];
+   }else rec.purchase=null;
+   rec.prices=prev?timeline(prev):[];
+   if($('p_confirm').checked){
+     const last=rec.prices.at(-1),d=clean(rec.valueDate);
+     if(last&&cmpD(d,last.date)<0)throw Error('قیمت قدیمی را از تاریخچهٔ ملک اضافه کنید تا قیمت اخیر حفظ شود');
+     const same=last&&!cmpD(d,last.date);
+     if(same&&last.value!==rec.value&&!confirm('قیمت ثبت‌شده برای همین تاریخ اصلاح شود؟'))return false;
+     const row={...(same?last:{}),date:d,value:rec.value,source:val('p_source')};
+     if(same)rec.prices.pop();
+     rec.prices.push(row);
+   }
+   validate(rec);return true;
+ }
+ function historyForm(pid,index=-1){
+   const p=propOf(pid),x=index===-2?p.purchase:timeline(p)[index],buy=index===-2;
+   openSheet(`${sheetHead(buy?'نرخ‌های تاریخ خرید':x?'اصلاح ارزیابی':'ارزیابی جدید',esc(p.name))}
+     ${buy?`<p>خرید در ${fmtD(x.date)}</p>`:`${field('تاریخ ارزیابی',dateIn('ap_date',x?.date||today()))}
+     ${field('ارزش کل ملک (تومان)',money('ap_value',x?.value))}${field('منبع',sourceSelect('ap_source',x?.source))}`}
+     <p class="note">نرخ‌های دستی اختیاری و فقط برای همین تاریخ هستند. خالی بگذارید تا نرخ عمومی همان روز استفاده شود.</p>
+     ${manual('ap')}
+     <button class="btn pri" onclick="Portfolio.savePrice('${pid}',${index})">تأیید و ذخیره</button>
+     <button class="btn" onclick="Portfolio.show('${pid}')">بازگشت</button>`);
+   for(const k of ['usd','gold'])if(x?.[k])$('ap_'+k).value=nf(x[k]);
+ }
+ async function savePrice(pid,index){
+   const p=propOf(pid),rows=timeline(p),buy=index===-2;
+   const date=buy?p.purchase.date:readDate('ap_date'),value=buy?p.purchase.value:toLn(val('ap_value'));
+   if(!date||cmpD(date,today())>0||!pos(value))return ntf('تاریخ غیرآینده و مبلغ معتبر وارد کنید');
+   const row=buy?{...p.purchase}:{value,date,source:val('ap_source')};
+   if(index>=0&&cmpD(date,rows[index].date)&&['usd','gold'].some(k=>rows[index][k]&&rows[index][k]===toLn(val('ap_'+k))))return ntf('برای تغییر تاریخ، نرخ‌های قدیمی را پاک یا اصلاح کنید');
+   for(const k of ['usd','gold']){
+     const v=toLn(val('ap_'+k));if(v&&!pos(v))return ntf('نرخ نامعتبر است');
+     row[k]=v||null;
+   }
+   if(buy)p.purchase=row;
+   else{
+     if(rows.some((x,i)=>i!==index&&!cmpD(x.date,date)))return ntf('از ردیف همان روز برای اصلاح استفاده کنید');
+     const before=rows.at(-1);
+     if(index>=0)rows.splice(index,1);
+     rows.push(row);p.prices=rows.sort((a,b)=>cmpD(a.date,b.date));
+     const last=p.prices.at(-1);
+     if(!before||cmpD(date,before.date)>=0||p.valueDate&&!cmpD(p.valueDate,before.date)){
+       p.value=last.value;p.valueDate=last.date;
+     }
+   }
+   await sv();render();show(pid);if(propertyEnabled())ghDepPublish();
+ }
+ function duePlan(now=today()){
+   const buckets=[0,0,0,0],items=[];let unknown=0;
+   for(const c of ST.contracts){
+     const held=depositTotal(c,now).me;if(!held)continue;
+     if(needsReview(c)){unknown++;continue;}
+     const end=charges(c).at(-1);
+     if(c.status!=='ended'&&!end){unknown++;continue;}
+     const days=c.status==='ended'?-1:dayNum(end)-dayNum(now);
+     if(days>90)continue;
+     const i=days<=0?0:Math.ceil(days/30);
+     buckets[i]+=held;items.push({c,held,days});
+   }
+   return {buckets,items:items.sort((a,b)=>a.days-b.days),unknown};
+ }
+ function forecast(){
+   const {buckets,items,unknown}=duePlan();
+   return `<h3 class="sec">آمادگی بازپرداخت ودیعه</h3><section class="kpis">${['پایان‌یافته یا موعد گذشته','۱ تا ۳۰ روز','۳۱ تا ۶۰ روز','۶۱ تا ۹۰ روز'].map((l,i)=>`<div><small>${l}</small><b>${nf(buckets[i])}</b></div>`).join('')}</section>
+   <p class="note">تومان · سناریوی تخلیه در آخرین سررسید قرارداد، فقط مانده نزد من. مبالغ هر بازه مستقل‌اند.${unknown?' موارد نیازمند بررسی خارج از جمع · '+nf(unknown):''}</p>
+   ${items.length?`<details class="invest-more"><summary>جزئیات ${nf(items.length)} قرارداد</summary>${items.map(({c,held,days})=>`<button class="row tap" onclick="openDeposit('${c.id}')"><div class="rb"><b>${esc(propName(c))}</b><small>${days<=0?'نیازمند پیگیری':nf(days)+' روز دیگر'}</small></div>${nf(held)}</button>`).join('')}</details>`:''}`;
+ }
+ function period(p,mode='last'){
+   const prices=timeline(p).filter(x=>!p.purchase||cmpD(x.date,p.purchase.date)>=0),end=prices.at(-1);
+   const start=mode==='buy'?p.purchase:prices.at(-2)||p.purchase;
+   if(!start||!end||cmpD(start.date,end.date)>=0)return null;
+   const inRange=d=>cmpD(d,start.date)>0&&cmpD(d,end.date)<=0;
+   const share=ownershipAt(p,start.date).myShare;
+   const changed=(p.history||[]).some(h=>h.from&&inRange(h.from)&&h.owner.myShare!==share);
+   const flows=[];
+   let inconsistent=false;
+   for(const pay of ST.payments){
+     if(ctrOf(pay.contractId)?.propertyId!==p.id||!inRange(pay.date))continue;
+     const s=pay.ownership?.myShare??ownershipAt(p,pay.date).myShare;
+     if(s!==share)inconsistent=true;
+     flows.push({date:pay.date,value:Math.round(pay.amount*s/100),kind:'rent'});
+   }
+   const channel=positions.get(p.id);
+   for(const [y,m,d,v,kind] of channel?.rows||[]){
+     const date={y,m,d};if(inRange(date))flows.push({date,value:-v,kind});
+   }
+   const sum=k=>flows.filter(x=>x.kind===k).reduce((a,x)=>a+x.value,0);
+   const rent=sum('rent'),opex=Math.abs(sum('op')),capex=Math.abs(sum('cap'));
+   const costOk=!channel||channel.at&&Date.now()-channel.at<=dayMs&&!warnings.has(p.id)&&channel.dest===CostLink.destination();
+   const base=Math.round((start.value+(start.fees||0))*share/100),finish=Math.round(end.value*share/100);
+   const net=rent-opex,total=finish-base+net-capex;
+   const signature=JSON.stringify([start,end,share,rent,opex,capex,channel?.ref||'',flows]);
+   const accepted=!!(checks.get(p.id)?.[mode]===signature&&costOk&&!changed&&!inconsistent);
+   const usdStart=rate(start,'usd')?.value,usdEnd=rate(end,'usd')?.value;
+   const days=new Map();
+   const rates=flows.map(x=>{
+     const day=iso(x.date),manual=quotes[day]?.flowUsd;
+     const q=manual?{value:manual,source:'دستی'}:!cmpD(x.date,end.date)?rate(end,'usd'):rate(x,'usd');
+     days.set(day,{date:x.date,q});return q?.value;
+   });
+   const dollars=accepted&&usdStart&&usdEnd&&rates.every(Boolean)?
+     ratio(finish/usdEnd-base/usdStart+flows.reduce((s,x,i)=>s+x.value/rates[i],0),base/usdStart):null;
+   return {start,end,changed:changed||inconsistent,signature,days:[...days.values()],costOk,accepted,base,rent,opex,capex,net,total,dollars,
+     growth:ratio(end.value-start.value,start.value),cashYield:accepted?ratio(net,base):null,roi:accepted?ratio(total,base):null};
+ }
+ async function confirmPeriod(pid,mode){
+   const p=propOf(pid),v=period(p,mode);
+   if(!v||v.changed||!v.costOk)return;
+   if(!v.accepted&&!confirm('وصولی‌ها، سهم و هزینه‌های این دوره کامل‌اند؟ هزینه ثبت‌نشده در این محاسبه صفر محسوب می‌شود.'))return;
+   const state={...checks.get(pid),[mode]:v.accepted?null:v.signature};
+   try{await dbSet('period-review:'+pid,state);}catch{return ntf('تأیید روی دستگاه ذخیره نشد');}
+   checks.set(pid,state);render();show(pid,mode);
+ }
+ function info(label,v){return `<div class="iv-line"><span>${label}</span><b>${v}</b></div>`;}
+ async function editRate(pid,mode,y,m,d){
+   const date={y,m,d},key=iso(date);
+   const entered=prompt('نرخ دلار آزاد به تومان در '+fmtD(date)+' برای گردش همهٔ املاک روی این دستگاه. خالی برای حذف نرخ دستی.',quotes[key]?.flowUsd||'');
+   if(entered==null)return;
+   const raw=normDigits(entered).replace(/[,،٬\s]/g,'');
+   if(raw&&(!/^\d+$/.test(raw)||!pos(Number(raw))))return ntf('نرخ را به تومان وارد کنید');
+   const next={...quotes,[key]:{...quotes[key],flowUsd:raw?Number(raw):null}};
+   try{await dbSet(priceCache,next);quotes=next;}catch{return ntf('نرخ ذخیره نشد');}
+   show(pid,mode);
+ }
+ function performance(p,mode){
+   const v=period(p,mode);
+   if(!v)return '<p class="note">برای محاسبه، بهای خرید و ارزیابی بعدی، یا دو ارزیابی در تاریخ‌های متفاوت لازم است.</p>';
+   const {start,end}=v;
+   return `<p class="dim">${start.source==='buy'?'از خرید · ':''}${fmtD(start.date)} تا ${fmtD(end.date)}</p>
+     ${info('تغییر قیمت کل ملک',pct(v.growth))}
+     ${v.changed?'<p class="owe">سهم در دوره تغییر کرده یا با دریافتی‌ها سازگار نیست. بازده سهم محاسبه نشد.</p>':`
+     ${info('مبنای سهم من',amt(v.base))}${info('وصولی سهم من',amt(v.rent))}
+     ${info('هزینهٔ جاری ثبت‌شده',amt(v.opex))}${info('بهسازی ثبت‌شده',amt(v.capex))}
+     ${v.accepted?`<section class="kpis"><div><small>خالص اجاره</small><b>${nf(v.net)}</b></div><div><small>بازده خالص اجاره</small><b>${pct(v.cashYield)}</b></div>
+       <div><small>بازده کل تومانی</small><b>${pct(v.roi)}</b></div><div><small>بازده کل دلاری</small><b>${pct(v.dollars)}</b></div></section>
+       ${info('تغییر کل ثروت ملکی این دوره',amt(v.total))}
+       ${v.dollars==null?'<p class="note">برای بازده دلاری، نرخ هر دو ارزیابی و همهٔ روزهای گردش لازم است.</p>':''}
+       ${v.days.length?`<details class="invest-more"><summary>نرخ دلار روزهای گردش</summary>
+       <small>برای ورود یا اصلاح نرخ روی تاریخ بزنید. نرخ دستی گردش فقط روی این دستگاه ذخیره می‌شود.</small>
+       ${v.days.sort((a,b)=>cmpD(a.date,b.date)).map(({date,q})=>`<button class="btn" onclick="Portfolio.editRate('${p.id}','${mode}',${date.y},${date.m},${date.d})">${fmtD(date)} · ${q?nf(q.value)+' · '+q.source:'نامعلوم'}</button>`).join('')}</details>`:''}`:''}
+     ${v.costOk?`<button class="btn" onclick="Portfolio.confirmPeriod('${p.id}','${mode}')">${v.accepted?'لغو تأیید کامل بودن دوره':'وصولی و هزینه‌ها کامل‌اند · محاسبهٔ بازده'}</button>`:'<p class="owe">پیش از محاسبه، وضعیت هزینه‌ها را از سرمایه به‌روز کنید.</p>'}`}
+     <p class="note">بازده این دوره سالانه نشده است. خالص اجاره برابر وصولی منهای هزینهٔ جاری از فردای تاریخ شروع تا پایان دوره است. بازده کل تغییر ارزش سهم و خالص اجاره را با کسر بهسازی نسبت به مبنای آغاز نشان می‌دهد. در حالت خرید، مخارج خرید به مبنا اضافه شده‌اند. ودیعه و تأمین مالی خارج از محاسبه‌اند.</p>`;
+ }
+ function comparison(){
+   return `<h3 class="sec">مقایسهٔ سرمایه‌گذاری‌ها</h3><div class="list">${ST.properties.filter(p=>!p.excludeWealth).map(p=>{
+     const v=period(p),q=appraisal(p),last=timeline(p).at(-1);
+     return `<button type="button" class="row tap col" onclick="Portfolio.show('${p.id}')"><div class="rtop"><div class="rb"><b>${esc(p.name)}</b><small>${q.label}</small></div>
+       <div class="bal">${q.day&&!q.stale?nf(q.share):'—'}<small>سهم من · تومان</small></div></div>
+       ${last&&last.value===p.value&&q.day?`<small>سهم در تاریخ ارزیابی با سهم فعلی · ${num(convert(last,'usd')==null?null:convert(last,'usd')*p.myShare/100)} دلار · ${num(convert(last,'gold')==null?null:convert(last,'gold')*p.myShare/100)} گرم</small>`:''}
+       <small>${v?fmtD(v.start.date)+' تا '+fmtD(v.end.date)+' · رشد قیمت '+pct(v.growth)+' · بازده کل '+pct(v.roi):'تکمیل قیمت و سابقه'} ‹</small></button>`;
+   }).join('')||'<p class="note">ملکی در سبد نیست.</p>'}</div><p class="note">برای مقایسه، طول دوره و تاریخ ارزیابی را بررسی کنید. برای مشاهدهٔ جزئیات روی ملک بزنید.</p>`;
+ }
+ function chart(rows,k,title){
+   const values=rows.map(x=>k==='irt'?x.value:convert(x,k));
+   const known=values.filter(x=>x!=null);
+   if(known.length<2)return '';
+   const lo=Math.min(...known),hi=Math.max(...known);
+   let path='',dots='',move=true;
+   rows.forEach((x,i)=>{
+     if(values[i]==null){move=true;return;}
+     const a=8+284*(dayNum(x.date)-dayNum(rows[0].date))/(dayNum(rows.at(-1).date)-dayNum(rows[0].date));
+     const b=hi===lo?37:66-56*(values[i]-lo)/(hi-lo);
+     path+=(move?'M':'L')+a+' '+b+' ';move=false;
+     dots+=`<circle cx="${a}" cy="${b}" r="3" fill="currentColor"><title>${fmtD(x.date)} · ${num(values[i])}</title></circle>`;
+   });
+   const change=values[0]&&values.at(-1)?pct((values.at(-1)/values[0]-1)*100):'ناقص';
+   return `<section class="iv-chart">${info(title,change)}<svg viewBox="0 0 300 76" role="img" aria-label="${title}"><path d="${path}" stroke="currentColor" stroke-width="2.5" fill="none"/>${dots}</svg><div class="iv-line" dir="ltr"><small>${num(values[0])}</small><small>${num(values.at(-1))}</small></div></section>`;
+ }
+ function historyLine(p,row,i){
+   return `<button class="row tap col" onclick="Portfolio.historyForm('${p.id}',${i})"><div class="rtop"><div class="rb"><b>${fmtD(row.date)}</b><small>${sources[row.source]}</small></div><div class="bal">${nf(row.value)}<small>تومان</small></div></div>
+     <small>${num(convert(row,'usd'))} دلار · ${num(convert(row,'gold'))} گرم طلای ۱۸</small>
+     <small>${['usd','gold'].map(k=>{const r=rate(row,k);return (k==='usd'?'دلار':'گرم')+' '+(r?nf(r.value)+' ('+r.source+')':'نامعلوم');}).join(' · ')}</small></button>`;
+ }
+ function show(pid,mode='last'){
+   const p=propOf(pid);if(!p)return;
+   const rows=timeline(p),q=appraisal(p);
+   const curve=p.purchase?[p.purchase,...rows.filter(x=>cmpD(x.date,p.purchase.date)>0)]:rows;
+   openSheet(`${sheetHead(esc(p.name),'سرمایه‌گذاری ملک · تومان')}
+     <div id="portfolio" data-pid="${esc(pid)}" data-mode="${mode}">
+     <section class="kpis"><div><small>آخرین قیمت ثبت‌شده</small><b>${p.value?nf(p.value):'—'}</b></div>
+     <div><small>قیمت هر متر</small><b>${p.area&&p.value?nf(p.value/p.area):'—'}</b></div></section>
+     <p class="dim">${q.label} · سهم فعلی ${toFa(p.myShare)}٪</p>
+     <button class="btn pri" onclick="Portfolio.historyForm('${pid}')">+ ثبت ارزیابی</button>
+     <div class="acts"><button class="btn" onclick="openProp('${pid}')">مشخصات و خرید</button>
+     <button class="btn" onclick="Portfolio.update('${pid}')" ${busy?'disabled':''}>دریافت نرخ‌ها</button></div>
+     <p class="note" role="status">${notice||'نرخ همان روز از صرافی و آرشیو عمومی یا ثبت دستی. برای دریافت اینترنتی، مشخصات ملک ارسال نمی‌شود.'}</p>
+     <h3 class="sec">تاریخچهٔ ارزش کل</h3>
+     <div class="list">${rows.map((r,i)=>historyLine(p,r,i)).reverse().join('')}${p.purchase?historyLine(p,p.purchase,-2):''}</div>
+     ${curve.length>1?`<details class="invest-more" id="price-chart"><summary>نمودار تغییر ارزش · از قدیم به جدید</summary>
+       <small>${fmtD(curve[0].date)} تا ${fmtD(curve.at(-1).date)}</small>
+       ${chart(curve,'irt','تومان')}${chart(curve,'usd','دلار')}${chart(curve,'gold','گرم طلای ۱۸')}</details>`:''}
+     <h3 class="sec">عملکرد سهم من</h3>
+     ${rows.length>1&&p.purchase?`<div class="seg"><button class="${mode==='last'?'on':''}" onclick="Portfolio.show('${pid}')">دو ارزیابی اخیر</button><button class="${mode==='buy'?'on':''}" onclick="Portfolio.show('${pid}','buy')">از خرید</button></div>`:''}
+     ${performance(p,mode)}
+     ${costPanel(p)}
+     </div>`);
+   $('sheet').scrollTop=0;
+ }
+ function costPanel(p){
+   const link=positions.get(p.id);
+   return `<details class="invest-more" id="cost-panel"><summary>هزینه‌ها از سرمایه · ${link?'متصل':'اتصال'}</summary>
+     <p class="note">از همان مخزن خصوصی GitHub در دو اپ استفاده کنید. فقط مبلغ سهم خود را در سرمایه علامت بزنید.</p>
+     ${link?`<p>شناسهٔ اتصال <bdi>${link.ref.slice(0,6)}</bdi> · ${link.at?'زمان اطلاعات '+new Date(link.at).toLocaleString('fa-IR'):'در انتظار اولین ارسال'}</p>
+       ${warnings.has(p.id)?`<p class="owe">${esc(warnings.get(p.id))}</p>`:''}
+       ${(link.rows||[]).slice().reverse().map(([y,m,d,v,k])=>info(fmtD({y,m,d})+' · '+(k==='op'?'جاری':'بهسازی'),amt(v))).join('')}
+       <button class="btn pri" onclick="Portfolio.sync('${p.id}',true)">دریافت هزینه‌ها</button>
+       <button class="btn" onclick="Portfolio.disconnect('${p.id}')">قطع دریافت روی این دستگاه</button>`:`
+       <button class="btn" onclick="Portfolio.pair('${p.id}')">ایجاد کد اختصاصی این ملک</button>
+       <button class="btn" onclick="Portfolio.pair('${p.id}',true)">اتصال با کد قبلی</button>`}
+     <div id="pairing"></div></details>`;
+ }
+ async function pair(pid,reuse=false){
+   const p=propOf(pid),dest=CostLink.destination();
+   if(!dest)return ntf('ابتدا GitHub را در تنظیمات متصل کنید');
+   if(!confirm('اجازه دریافت خودکار هزینه‌های این ملک از مخزن خصوصی '+dest+' روی این دستگاه را می‌دهید؟'))return;
+   const code=reuse?prompt('کد اختصاصی این ملک')?.trim():CostLink.generate();
+   if(!code)return;
+   try{
+     const link={...await CostLink.derive(code),dest,rows:[],at:null};
+     if([...positions.values()].some(x=>x.ref===link.ref))throw Error('این کد برای یک ملک دیگر استفاده شده است');
+     if(reuse&&!await CostLink.read(link))throw Error('فایل مرتبط هنوز در مخزن موجود نیست');
+     await dbSet(costKey(p),link);positions.set(pid,link);
+     show(pid);$('cost-panel').open=true;
+     if(reuse)return sync(pid,true);
+     $('pairing').innerHTML=`<p>کد محرمانه فقط همین بار نمایش داده می‌شود. در جای امن نگه دارید. در سرمایه، از جزئیات هزینه وارد «انتساب هزینه به ملک» و سپس «اتصال ملک جدید» شوید.</p>
+       <input aria-label="کد محرمانه ملک" id="pair-token" dir="ltr" readonly value="${code}" onclick="this.select()">
+       <button class="btn pri" onclick="Portfolio.copy()">کپی کد اتصال</button>`;
+     $('pairing').scrollIntoView({block:'nearest'});
+   }catch(e){ntf(e.message);}
+ }
+ async function copy(){
+   const input=$('pair-token');
+   try{await navigator.clipboard.writeText(input.value);ntf('کد کپی شد');}catch{input.select();ntf('کد انتخاب شد. کپی کنید');}
+ }
+ async function disconnect(pid){
+   if(!confirm('ارتباط و نسخهٔ محلی هزینه‌ها پاک شود؟ ارسال را در سرمایه جداگانه قطع کنید. فایل رمزدار مخزن باقی می‌ماند.'))return;
+   await forget(pid);render();show(pid);
+ }
+ async function forget(pid){
+   positions.delete(pid);warnings.delete(pid);checks.delete(pid);
+   await dbSet(costKey({id:pid}),null);await dbSet('period-review:'+pid,null);
+ }
+ const syncing=new Set();
+ async function sync(pid,manual=false){
+   const p=propOf(pid),l=positions.get(pid);
+   if(!l||syncing.has(pid)||!p)return;
+   syncing.add(pid);
+   try{
+     const data=await CostLink.read(l);
+     if(!data)throw Error('هنوز فایلی از سرمایه دریافت نشده است');
+     if(data.at<l.at||data.at===l.at&&l.sha&&data.sha!==l.sha)throw Error('نسخهٔ دریافتی قدیمی یا متعارض است');
+     if(!data.rows.every(x=>Array.isArray(x)&&x.length===5&&validDay({y:x[0],m:x[1],d:x[2]})&&pos(x[3])&&['op','cap'].includes(x[4])))throw Error('داده هزینه معتبر نیست');
+     if(l!==positions.get(pid)||l.dest!==CostLink.destination())return;
+     const next={...l,...data};
+     await dbSet(costKey(p),next);if(l!==positions.get(pid))return;positions.set(pid,next);warnings.delete(pid);
+   }catch(e){warnings.set(pid,'دریافت ناموفق · '+e.message);}
+   finally{
+     syncing.delete(pid);
+     if(TAB==='reports')render();
+     if($('portfolio')?.dataset.pid===pid&&$('ov').classList.contains('on')&&!$('pair-token')){
+       const opened=manual||$('cost-panel').open,scroll=$('sheet').scrollTop,chartOpen=$('price-chart')?.open;
+       show(pid,$('portfolio').dataset.mode);$('cost-panel').open=opened;
+       if(chartOpen&&$('price-chart'))$('price-chart').open=true;
+       if(manual)$('cost-panel').scrollIntoView({block:'nearest'});else $('sheet').scrollTop=scroll;
+     }
+   }
+ }
+ let last=0;
+ async function refresh(){
+   if(!ghOn()||document.hidden||Date.now()-last<60000||writeBlocked)return;
+   last=Date.now();
+   for(const p of ST.properties)if(!p.excludeWealth&&positions.has(p.id))await sync(p.id);
+ }
+ async function load(){
+   quotes=await dbGet(priceCache).catch(()=>null)||{};
+   positions.clear();checks.clear();
+   for(const p of ST.properties){
+     const state=await dbGet('period-review:'+p.id).catch(()=>null);
+     if(state)checks.set(p.id,state);
+     const link=await dbGet(costKey(p)).catch(()=>null);
+     if(link)positions.set(p.id,link);
+   }
+   if(TAB==='reports')render();
+   await refresh();
+ }
+ return {period,duePlan,timeline,validate,fields,prepare,comparison,forecast,show,historyForm,savePrice,update,
+   editRate,parseBoard,parseLatest,parseArchive,rate,convert,confirmPeriod,pair,copy,sync,disconnect,forget,load,refresh};
+})();
 
 </script>
 </body>
