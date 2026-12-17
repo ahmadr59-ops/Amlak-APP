@@ -148,7 +148,7 @@ assert.match(root,/^\/[a-zA-Z0-9_/-]*$/);
  console.log(passed.length,'assertions passed',passed);
  await ctx.setOffline(true);await p.reload();
  await p.waitForFunction(()=>!!document.querySelector('#hdate').textContent);
- assert.deepEqual(await p.evaluate(()=>[APP_VERSION,ST.payments.length,ST.bridge.length]),['v1.14.0',1,1]);
+ assert.deepEqual(await p.evaluate(()=>[APP_VERSION,ST.payments.length,ST.bridge.length]),['v1.15.0',1,1]);
  assert.deepEqual(errors,[]);console.log('offline reload passed');
  }finally{await browser.close();}
 })().catch(err=>{console.error(err);process.exitCode=1;});
