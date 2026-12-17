@@ -224,7 +224,7 @@ input:not([type=checkbox]):not([type=radio]):not([type=file]),select,textarea{fo
 //   • Guarantee cheques are never payments.
 //   • Partner settlement is on a CASH basis per Jalali year.
 // ============================================================
-const APP_VERSION='v1.11';
+const APP_VERSION='v1.12';
 const FA='۰۱۲۳۴۵۶۷۸۹';
 const MFA=['فروردین','اردیبهشت','خرداد','تیر','مرداد','شهریور','مهر','آبان','آذر','دی','بهمن','اسفند'];
 const MSH=['فرو','ارد','خرد','تیر','مرد','شهر','مهر','آبا','آذر','دی','بهم','اسف'];
@@ -293,7 +293,7 @@ function normalize(s){
   if(!Array.isArray(o.bridge)) o.bridge=[];
   if(!o.bridgeDone||typeof o.bridgeDone!=='object') o.bridgeDone={};
   o.schemaVersion=(s&&s.schemaVersion)||1;
-  return o;
+  return freezeHistory(o);
 }
 
 // ---------------- Lookups ----------------
@@ -304,7 +304,7 @@ function ctrOf(id){return byId(ST.contracts,id);}
 function contractsOfProp(pid){return ST.contracts.filter(c=>c.propertyId===pid);}
 function activeContractOf(pid){const a=contractsOfProp(pid).filter(c=>c.status==='active');return a[a.length-1]||null;}
 function activeContracts(){return ST.contracts.filter(c=>c.status==='active');}
-function paymentsOf(cid){return ST.payments.filter(p=>p.contractId===cid).sort((a,b)=>cmpD(a.date,b.date)||(a.id<b.id?-1:1));}
+function paymentsOf(cid){return ST.payments.filter(p=>p.contractId===cid).sort((a,b)=>cmpD(a.date,b.date));}
 
 // ---------------- Contract schedule ----------------
 function pFirst(p){return p.sy*12+p.sm+1;}
@@ -334,7 +334,7 @@ function needsRenewal(c,asOf){return c.status==='active'&&tIdx(asOf)>=lastIdx(c)
 //     payment date (±20 days) that still has something unpaid;
 //  2) anything left over goes to the oldest unpaid month first, then to future months (prepayment);
 //  3) beyond the schedule → credit.  An unpaid month therefore stays red on its own.
-//  Totals (due, paid, balance) are identical to the old FIFO ledger; only the per-month split differs.
+// Overdue rent and advance payments can coexist.
 //  Computed (not stored), so it can never drift when a contract or payment is edited.
 function payTarget(ch,p){
   if(p.target!=null){const t=ch.find(x=>x.idx===p.target);if(t)return t;}
@@ -345,7 +345,7 @@ function payTarget(ch,p){
 function ledger(c,asOf){
   asOf=asOf||today();
   const ch=charges(c).map(x=>({...x,paid:0,due:cmpD(x,asOf)<=0}));
-  const pays=paymentsOf(c.id);
+  const pays=paymentsOf(c.id).filter(p=>cmpD(p.date,asOf)<=0);
   const cover={};let credit=0,totalPaid=0;
   pays.forEach(p=>{
     let left=p.amount;totalPaid+=p.amount;cover[p.id]=[];
@@ -357,7 +357,10 @@ function ledger(c,asOf){
   // v1.5: a month that is not due yet is never a warning — partial money there is a prepayment
   ch.forEach(x=>{x.status=x.paid>=x.amount?'paid':!x.due?(x.paid>0?'prepaid':'upcoming'):(x.paid>0?'partial':'late');});
   const dueTotal=ch.filter(x=>x.due).reduce((s,x)=>s+x.amount,0);
-  return{charges:ch,totalPaid,dueTotal,balance:dueTotal-totalPaid,credit,cover};
+  const overdue=ch.reduce((s,x)=>s+(x.due?x.amount-x.paid:0),0);
+  const advance=credit+ch.reduce((s,x)=>s+(x.due?0:x.paid),0);
+  return{charges:ch,totalPaid,dueTotal,overdue,advance,net:dueTotal-totalPaid,
+    balance:overdue||-advance||0,credit,cover};
 }
 function aging(c,asOf){
   asOf=asOf||today();const L=ledger(c,asOf);const b={a:0,b:0,c:0};
@@ -376,7 +379,13 @@ function addPayment({contractId,amount,date,method,note,chequeId,target}){
   if(!date) throw new Error('تاریخ نامعتبر است');
   const p={id:uid(),contractId,date,amount,method:method||'transfer',chequeId:chequeId||null,note:note||'',legacyPeriod:null};
   if(target!=null&&target!=='')p.target=+target;
-  ST.payments.push(p);return p;
+  if(!validDay(date)||!Number.isSafeInteger(amount))throw Error('تاریخ یا مبلغ معتبر نیست');
+  const c=ctrOf(contractId);
+  p.ownership=ownershipAt(propOf(c.propertyId),date);
+  ST.payments.push(p);
+  const L=ledger(c,date);
+  p.receipt={tenant:tenName(c),property:propName(c),months:L.cover[p.id],balance:L.balance,advance:L.advance};
+  return p;
 }
 function delPayment(id){
   const p=byId(ST.payments,id);if(!p)return;
@@ -413,15 +422,15 @@ function reminders(asOf){
   asOf=asOf||today();
   // v1.4: remind only when rent is still unpaid `grace` days AFTER its due date (default 2)
   const grace=Math.max(0,ST.settings.remindDays??2),ai=tIdx(asOf),items=[];
-  activeContracts().forEach(c=>{
+  ST.contracts.forEach(c=>{
     const L=ledger(c,asOf);
     const late=L.charges.filter(x=>x.due&&x.paid<x.amount&&dayNum(asOf)-dayNum(x)>=grace);
-    if(late.length) items.push({key:`late_${c.id}_${ai}`,type:'late',cid:c.id,amount:L.balance,first:late[0],count:late.length,days:dayNum(asOf)-dayNum(late[0])});
+    if(late.length) items.push({key:`late_${c.id}_${ai}`,type:'late',cid:c.id,amount:L.overdue,first:late[0],count:late.length,days:dayNum(asOf)-dayNum(late[0])});
     if(needsRenewal(c,asOf)) items.push({key:`renew_${c.id}_${lastIdx(c)}_${ai}`,type:'renew',cid:c.id,last:lastIdx(c)});
   });
-  ST.cheques.filter(q=>q.kind==='rent'&&q.status==='pending'&&cmpD(q.due,asOf)<=0).forEach(q=>{   // cheques: on their date (time to deposit)
+  ST.cheques.filter(q=>q.kind==='rent'&&(q.status==='bounced'||(q.status==='pending'&&cmpD(q.due,asOf)<=0))).forEach(q=>{   // cheques: on their date (time to deposit)
     const days=dayNum(q.due)-dayNum(asOf);
-    items.push({key:`chq_${q.id}_${days<0?'late':'up'}`,type:'cheque',qid:q.id,cid:q.contractId,amount:q.amount,days});
+    items.push({key:`chq_${q.status}_${q.id}_${days<0?'late':'up'}`,type:'cheque',qid:q.id,cid:q.contractId,amount:q.amount,days});
   });
   const live=new Set(items.map(i=>i.key));
   Object.keys(ST.dismissed).forEach(k=>{if(!live.has(k))delete ST.dismissed[k];}); // self-cleaning
@@ -433,8 +442,9 @@ function smsText(cid,asOf){
   const late=L.charges.filter(x=>x.due&&x.paid<x.amount);
   const ref=late[0]||L.charges.find(x=>x.paid<x.amount);
   if(!ref) return '';
-  const amount=late.length?L.balance:ref.amount-ref.paid;
-  const months=late.length>1?late.map(x=>MFA[x.m]).join('، '):MFA[ref.m]+' '+toFa(ref.y);
+  const amount=late.length?L.overdue:ref.amount-ref.paid;
+  if(!(amount>0))return '';
+  const months=(late.length?late:[ref]).map(x=>fmtM(x.idx-1)).join('، ');
   return (ST.settings.smsTpl||DEFAULT_SMS)
     .replace(/{نام}/g,t?t.name:'').replace(/{ملک}/g,p?p.name:'')
     .replace(/{مبلغ}/g,nf(amount)).replace(/{ماه}/g,months)
@@ -443,7 +453,7 @@ function smsText(cid,asOf){
 
 // ---------------- Property & portfolio metrics ----------------
 function collectedCash(pid,y){
-  return ST.payments.reduce((s,p)=>{const c=ctrOf(p.contractId);return s+((c&&c.propertyId===pid&&p.date.y===y)?p.amount:0);},0);
+  return ST.payments.reduce((s,p)=>{const c=ctrOf(p.contractId);return s+((c&&c.propertyId===pid&&p.date.y===y&&cmpD(p.date,today())<=0)?p.amount:0);},0);
 }
 function yields(pid,y){
   const p=propOf(pid),c=activeContractOf(pid);
@@ -451,22 +461,84 @@ function yields(pid,y){
   const rent=currentRent(c)*12;
   return{
     gross:rent/p.value*100,
-    eff:(c.deposit>0&&p.value>c.deposit)?rent/(p.value-c.deposit)*100:null,
+    eff:(depositTotal(c).held>0&&p.value>depositTotal(c).held)?rent/(p.value-depositTotal(c).held)*100:null,
     real:collectedCash(pid,y)/p.value*100
   };
 }
-function partnerBalances(y){
-  const map={};const get=n=>map[n]||(map[n]={partner:n,fromPartner:0,toPartner:0,settledIn:0,settledOut:0,props:[]});
-  ST.properties.forEach(p=>{
-    if(!(p.myShare<100)||!(p.partner||'').trim()) return;
-    const col=collectedCash(p.id,y),s=p.myShare/100,r=get(p.partner.trim());
-    r.props.push(p.name);
-    if(p.collector==='partner') r.fromPartner+=col*s; else r.toPartner+=col*(1-s);
-  });
-  ST.settlements.filter(x=>x.year===y).forEach(x=>{const r=get((x.partner||'').trim());if(x.dir==='in')r.settledIn+=x.amount;else r.settledOut+=x.amount;});
-  return Object.values(map).map(r=>({...r,net:Math.round(r.fromPartner-r.toPartner-r.settledIn+r.settledOut)}));
+function ownership(p){
+  return {myShare:p.myShare??100,partner:(p.partner||'').trim(),collector:p.collector||'me'};
 }
-function depositsHeld(){return ST.contracts.filter(c=>c.deposit>0&&c.depReceived&&!c.depReturned);}
+function ownershipAt(p,date){
+  if(!p.history?.length)return ownership(p);
+  return p.history.filter(h=>!h.from||cmpD(h.from,date)<=0).at(-1)?.owner||ownership(p);
+}
+function cashShares(y){
+  return ST.payments.filter(x=>x.date.y===y&&cmpD(x.date,today())<=0).map(x=>{
+    const p=propOf(ctrOf(x.contractId).propertyId),o=x.ownership||ownershipAt(p,x.date);
+    const mine=Math.round(x.amount*o.myShare/100);
+    return {p,o,mine,other:x.amount-mine};
+  });
+}
+function partnerBalances(y){
+  const map=Object.create(null);
+  const get=n=>map[n]||(map[n]={partner:n,fromPartner:0,toPartner:0,settledIn:0,settledOut:0,props:[]});
+  for(const {p,o,mine,other} of cashShares(y)){
+    if(o.myShare>=100||!o.partner)continue;
+    const r=get(o.partner);
+    if(!r.props.includes(p.name))r.props.push(p.name);
+    if(o.collector==='partner')r.fromPartner+=mine;else r.toPartner+=other;
+  }
+  ST.settlements.filter(x=>x.year===y&&(!x.date||cmpD(x.date,today())<=0)).forEach(x=>{
+    const r=get(x.partner.trim());if(x.dir==='in')r.settledIn+=x.amount;else r.settledOut+=x.amount;
+  });
+  return Object.values(map).map(r=>({...r,net:r.fromPartner-r.toPartner-r.settledIn+r.settledOut}));
+}
+function validDay(d){
+  return d&&Number.isInteger(d.y)&&d.y>1200&&d.y<1600&&Number.isInteger(d.m)&&d.m>=0&&d.m<12&&Number.isInteger(d.d)&&d.d>=1&&d.d<=jMonthLen(d.y,d.m);
+}
+// Preserve the v1.11 book balance and mark legacy entries for review.
+function depositMoves(c,state=ST){
+  if(c.moves)return c.moves;
+  const holder=byId(state.properties,c.propertyId)?.collector==='partner'?'partner':'me';
+  if(!c.depReceived||!(c.deposit>0))return [];
+  const moves=[{id:'legacyIn',amount:c.deposit,date:c.depReceived,dir:'in',holder,legacy:true}];
+  if(c.depReturned)moves.push({id:'legacyOut',amount:c.deposit,date:c.depReturned,dir:'out',holder,legacy:true});
+  return moves;
+}
+function depositTotal(c,asOf=today()){
+  const out={me:0,partner:0,received:0,returned:0,held:0};
+  for(const x of depositMoves(c)){
+    if(cmpD(x.date,asOf)>0)continue;
+    const sign=x.dir==='in'?1:-1;
+    out[x.holder]+=sign*x.amount;
+    out[sign===1?'received':'returned']+=x.amount;
+  }
+  out.held=out.me+out.partner;
+  return out;
+}
+function checkMoves(moves){
+  const totals={me:0,partner:0};
+  for(const x of [...moves].sort((a,b)=>cmpD(a.date,b.date))){
+    if(!['me','partner'].includes(x.holder)||!['in','out'].includes(x.dir)||!validDay(x.date)||!Number.isSafeInteger(x.amount)||x.amount<=0)throw Error('گردش ودیعه نامعتبر است');
+    totals[x.holder]+=x.amount*(x.dir==='in'?1:-1);
+    if(totals[x.holder]<0)throw Error('بازپرداخت از مانده نزد پرداخت‌کننده بیشتر است. مبلغ، تاریخ و طرف را بررسی کنید.');
+  }
+}
+function recordDeposit(c,dir,amount,date,holder,bankId=null){
+  if(!validDay(date)||cmpD(date,today())>0)throw Error('تاریخ واقعی و غیرآینده را انتخاب کنید');
+  const moves=[...depositMoves(c),{id:uid(),dir,amount,date,holder,bankId}];
+  checkMoves(moves);
+  c.moves=moves;
+}
+function depositsHeld(){return ST.contracts.filter(c=>depositTotal(c).held>0);}
+function freezeHistory(s){
+  for(const c of s.contracts)if(!c.moves)c.moves=depositMoves(c,s);
+  for(const x of s.payments)if(!x.ownership){
+    const p=byId(s.properties,byId(s.contracts,x.contractId)?.propertyId);
+    if(p)x.ownership=ownershipAt(p,x.date);
+  }
+  return s;
+}
 
 // ---------------- Calendar export (.ics) ----------------
 function icsEsc(s){return String(s).replace(/\\/g,'\\\\').replace(/;/g,'\\;').replace(/,/g,'\\,').replace(/\n/g,'\\n');}
@@ -480,9 +552,9 @@ function buildICS(asOf){
   const ev=(uidv,d,sum,desc)=>{L.push('BEGIN:VEVENT',`UID:${uidv}@amlak`,`DTSTAMP:${stamp}`,`DTSTART;VALUE=DATE:${ymd(d)}`,`DTEND;VALUE=DATE:${ymd(addDays(d,1))}`,
     `SUMMARY:${icsEsc(sum)}`,`DESCRIPTION:${icsEsc(desc)}`,
     'BEGIN:VALARM','ACTION:DISPLAY',`DESCRIPTION:${icsEsc(sum)}`,`TRIGGER:${pre}`,'END:VALARM',
-    'BEGIN:VALARM','ACTION:DISPLAY',`DESCRIPTION:${icsEsc(sum)}`,'TRIGGER:PT9H','END:VALARM','END:VEVENT');};
+    'END:VEVENT');};
   let count=0;const horizon=tIdx(asOf)+12;
-  activeContracts().forEach(c=>{
+  ST.contracts.forEach(c=>{
     const p=propOf(c.propertyId),t=tenOf(c.tenantId);
     ledger(c,asOf).charges.forEach(x=>{
       if(x.paid>=x.amount||x.idx>horizon||x.idx<tIdx(asOf)) return;
@@ -532,10 +604,10 @@ function importSarmaye(data){
 // Rank active contracts for an incoming amount: exact arrears match, then exact
 // next-due match, then exact current rent, then the rest.
 function bridgeCandidates(amount,asOf){
-  return activeContracts().map(c=>{
+  return ST.contracts.filter(c=>c.status==='active'||ledger(c,asOf).charges.some(x=>x.paid<x.amount)||depositTotal(c).held).map(c=>{
     const L=ledger(c,asOf);const next=L.charges.find(x=>x.paid<x.amount);
     const nextDue=next?next.amount-next.paid:0;
-    const score=(L.balance===amount?3:0)+(nextDue===amount?2:0)+(currentRent(c)===amount?1:0);
+    const score=(L.overdue===amount?3:0)+(nextDue===amount?2:0)+(currentRent(c)===amount?1:0);
     return{c,score,balance:L.balance,nextDue};
   }).sort((a,b)=>b.score-a.score||b.balance-a.balance);
 }
@@ -551,16 +623,90 @@ const val=id=>{const e=$(id);return e?e.value:'';};
 const DBN='amlak',STORE='kv';
 function idb(){return new Promise((res,rej)=>{const r=indexedDB.open(DBN,1);r.onupgradeneeded=()=>r.result.createObjectStore(STORE);r.onsuccess=()=>res(r.result);r.onerror=()=>rej(r.error);});}
 async function dbGet(k){const db=await idb();return new Promise((res,rej)=>{const q=db.transaction(STORE,'readonly').objectStore(STORE).get(k);q.onsuccess=()=>res(q.result);q.onerror=()=>rej(q.error);});}
-async function dbSet(k,v){const db=await idb();return new Promise((res,rej)=>{const tx=db.transaction(STORE,'readwrite');tx.objectStore(STORE).put(v,k);tx.oncomplete=()=>res();tx.onerror=()=>rej(tx.error);});}
-async function loadState(){
-  try{ST=normalize(await dbGet('state'));}
-  catch(e){try{ST=normalize(JSON.parse(localStorage.getItem('amlak_state')||'null'));}catch(_){ST=def();}}
+async function dbSet(k,v){const db=await idb();return new Promise((res,rej)=>{const tx=db.transaction(STORE,'readwrite');tx.objectStore(STORE).put(v,k);tx.oncomplete=()=>res();tx.onerror=tx.onabort=()=>rej(tx.error||Error('ذخیره لغو شد'));});}
+function safeId(id){return !!id&&/^[a-zA-Z0-9_.:-]+$/.test(String(id))&&!Object.hasOwn(Object.prototype,id);}
+function validated(s){
+  if(!s||s.schemaVersion&&s.schemaVersion!==1||s.bookVersion&&s.bookVersion!==2)throw Error('نسخه دفتر پشتیبانی نمی‌شود');
+  for(const k of ['properties','tenants','contracts','payments','cheques','settlements','bridge']){
+    if(!['properties','tenants','contracts','payments'].includes(k)&&s[k]==null)continue;
+    const rows=s[k];
+    if(!Array.isArray(rows)||rows.some(x=>!x||!x.id||!safeId(x.id))||new Set(rows.map(x=>x.id)).size!==rows.length)throw Error('شناسه یا ساختار دفتر نامعتبر است');
+  }
+  for(const c of s.contracts){
+    if(!byId(s.properties,c.propertyId)||!byId(s.tenants,c.tenantId)||!c.periods?.length||
+      c.periods.some(p=>!(p.dur>=1&&p.dur<=60&&p.rent>=0&&p.sm>=0&&p.sm<12)))throw Error('قرارداد ناقص است');
+    if(c.moves){
+      if(c.moves.some(m=>!safeId(m.id)))throw Error('شناسهٔ ودیعه نامعتبر است');
+      checkMoves(c.moves);
+    }
+  }
+  for(const p of s.payments)if(!byId(s.contracts,p.contractId)||!validDay(p.date)||!(p.amount>0))throw Error('پرداخت ناقص است');
+    for(const q of s.cheques||[])if(!byId(s.contracts,q.contractId)||!validDay(q.due)||!['rent','guarantee'].includes(q.kind))throw Error('چک ناقص است');
+  for(const x of s.bridge||[])if(!validDay(x.date)||!Number.isSafeInteger(x.a)||x.a<=0)throw Error('گردش بانکی ناقص است');
+  return normalize(s);
 }
-async function sv(noCloud){
-  const snap=JSON.parse(JSON.stringify(ST));
-  try{await dbSet('state',snap);}catch(e){try{localStorage.setItem('amlak_state',JSON.stringify(snap));}catch(_){ntf('ذخیره انجام نشد');}}
-  if(!noCloud&&typeof scheduleCloud==='function') scheduleCloud();
-  if(typeof ghSchedule==='function') ghSchedule();
+let currentRev='',writeQueue=Promise.resolve(),writeBlocked=false,lastGood=null;
+async function currentBook(){
+  await writeQueue;
+  if(writeBlocked||rev(await newest())!==currentRev)throw Error('این صفحه قدیمی است. اپ را دوباره باز کنید.');
+}
+function rev(s){return s?.revision||'';}
+async function newest(){
+  let db,alt,failed=false;
+  try{db=await dbGet('state');}catch{failed=true;}
+  try{alt=JSON.parse(localStorage.getItem('amlak_state')||'null');}catch{if(!db)throw Error('خواندن دفتر ممکن نشد');}
+  if(failed&&!alt)throw Error('پایگاه اصلی در دسترس نیست. اپ را دوباره باز کنید.');
+  if(db&&alt&&rev(db)!==rev(alt)&&((db.seq||0)===(alt.seq||0)))throw Error('دو نسخهٔ هم‌زمان پیدا شد. از بازنویسی جلوگیری شد.');
+  return !db||(alt?.seq||0)>(db.seq||0)?alt:db;
+}
+async function loadState(){
+  const raw=await newest();
+  ST=raw?validated(raw):def();
+  // Preserve v1.11 before the first write. Unversioned fallback data has no reliable ordering.
+  if(raw&&!raw.bookVersion&&!await dbGet('state_before_112').catch(()=>true)){
+    try{
+      const primary=await dbGet('state'),fallback=JSON.parse(localStorage.getItem('amlak_state')||'null');
+      await dbSet('state_before_112',{primary,fallback});
+    }catch{ /* Read-only storage may still have the original state. */ }
+  }
+  currentRev=rev(ST);lastGood=JSON.stringify(ST);writeBlocked=false;
+}
+async function persist(snap,noCloud){
+  if(writeBlocked)throw Error('برای ادامه اپ را دوباره باز کنید');
+  const before=await newest();
+  if(rev(before)!==currentRev)throw Error('نسخه جدیدتری باز است. اپ را دوباره باز کنید.');
+  snap.seq=(before?.seq||0)+1;snap.revision=uid();snap.bookVersion=2;
+  let fallback=false;
+  try{await dbSet('state',snap);}
+  catch{fallback=true;localStorage.setItem('amlak_state',JSON.stringify(snap));}
+  if(rev(await newest())!==snap.revision)throw Error('ذخیره تأیید نشد');
+  if(!fallback){
+    try{
+      const alt=JSON.parse(localStorage.getItem('amlak_state')||'null');
+      if(alt?.revision)localStorage.removeItem('amlak_state');
+    }catch{}
+  }
+  currentRev=snap.revision;lastGood=JSON.stringify(snap);
+  Object.assign(ST,{revision:currentRev,seq:snap.seq,bookVersion:2});
+  if(!noCloud)scheduleCloud();
+  if(noCloud!=='restore')ghSchedule();
+  else{
+    clearTimeout(ghTimer);clearTimeout(cloudTimer);
+    localStorage.removeItem(propertyKey()+':backup');
+    if(cloudUser())localStorage.removeItem('amlak-cloud:'+cloudUser().uid);
+  }
+}
+function sv(noCloud){
+  const snap=JSON.parse(JSON.stringify(freezeHistory(ST)));
+  const run=()=>persist(snap,noCloud);
+  writeQueue=writeQueue.then(()=>navigator.locks?navigator.locks.request('amlak-state',run):run()).catch(e=>{
+    writeBlocked=true;clearTimeout(ghTimer);clearTimeout(cloudTimer);
+    if(lastGood)ST=normalize(JSON.parse(lastGood));
+    closeSheet();render();
+    const msg='تغییر ذخیره نشد. فضای دستگاه و نسخهٔ دفتر را بررسی و برنامه را دوباره باز کنید.';
+    ntf(msg);throw Error(msg);
+  });
+  return writeQueue;
 }
 
 // ---------------- Small UI helpers ----------------
@@ -607,7 +753,8 @@ function strip(c,y){
 function render(){
   document.querySelectorAll('.tabs button').forEach(b=>b.classList.toggle('on',b.dataset.t===TAB));
   const v={today:vToday,props:vProps,tenants:vTenants,cheques:vCheques,reports:vReports}[TAB]();
-  $('view').innerHTML=v;
+  const warning=writeBlocked?'ذخیره متوقف شد. اپ را دوباره باز کنید.':ghNotice||(ghOn()&&!ghCfg().pass?'برای پشتیبان GitHub رمز تعیین کنید':cloudNotice);
+  $('view').innerHTML=(warning&&TAB==='today'?`<button class="nudge" onclick="openSettings()">${esc(warning)}</button>`:'')+v;
 }
 function go(t){TAB=t;render();window.scrollTo(0,0);}
 
@@ -620,10 +767,10 @@ function vToday(){
     <button class="btn" onclick="openSettings()">ورود از «سرمایه»</button></section>`;
   let arrears=0;ST.contracts.forEach(c=>{arrears+=Math.max(0,ledger(c).balance);});
   const ci=tIdx(t);let mExp=0,mGot=0;
-  activeContracts().forEach(c=>{const x=ledger(c).charges.find(h=>h.idx===ci);if(x){mExp+=x.amount;mGot+=x.paid;}});
+  ST.contracts.forEach(c=>{const x=ledger(c).charges.find(h=>h.idx===ci);if(x){mExp+=x.amount;mGot+=x.paid;}});
   const pct=mExp?Math.min(100,Math.round(mGot/mExp*100)):0;
   const items=reminders(t);
-  let old30=0;activeContracts().forEach(c=>{const g=aging(c,t);old30+=g.b+g.c;});
+  let old30=0;ST.contracts.forEach(c=>{const g=aging(c,t);old30+=g.b+g.c;});
   const soon=ST.cheques.filter(q=>(q.status==='pending')&&dayNum(q.due)-dayNum(t)>0&&dayNum(q.due)-dayNum(t)<=30).sort((a,b)=>cmpD(a.due,b.due));
   const lb=Math.max(ST.settings.lastBackup||0,ST.settings.lastCloud||0,+(localStorage.getItem('amlak_gh_last')||0));const stale=!lb||(Date.now()-lb)>14*864e5;
   return `
@@ -631,9 +778,10 @@ function vToday(){
     <p class="hero-l">مطالبات معوق</p>
     <p class="hero-n ${arrears>0?'is-late':''}">${nf(arrears)}<small>تومان</small></p>
     <div class="meter"><span style="width:${pct}%"></span></div>
-    <p class="hero-s">اجارهٔ ${MFA[t.m]}: <b>${nf(mGot)}</b> از ${nf(mExp)} وصول شده (${toFa(pct)}٪)</p>
-    <div class="hkpis"><div><small>وصول‌شدهٔ این ماه</small><b>${nf(mGot)}</b></div><div><small>باقی‌ماندهٔ این ماه</small><b>${nf(Math.max(0,mExp-mGot))}</b></div><div><small>معوق بیش از ۳۰ روز</small><b class="${old30>0?'is-late':''}">${nf(old30)}</b></div></div>
+    <p class="hero-s">اجارهٔ ${fmtM(ci-1)} با سررسید ${MFA[t.m]}: <b>${nf(mGot)}</b> از ${nf(mExp)} وصول شده (${toFa(pct)}٪)</p>
+    <div class="hkpis"><div><small>وصول از سررسید ماه</small><b>${nf(mGot)}</b></div><div><small>ماندهٔ سررسید ماه</small><b>${nf(Math.max(0,mExp-mGot))}</b></div><div><small>معوق بیش از ۳۰ روز</small><b class="${old30>0?'is-late':''}">${nf(old30)}</b></div></div>
   </section>
+  ${ST.contracts.some(needsReview)?`<button class="nudge" onclick="openDeposit('${ST.contracts.find(needsReview).id}')">بررسی ودیعه‌های قدیمی برای ارسال وضعیت به سرمایه · ${nf(ST.contracts.filter(needsReview).length)} مورد</button>`:''}
   ${(ST.bridge||[]).length?`<h3 class="sec">واریزهای ارسالی از «سرمایه»</h3><div class="list">${ST.bridge.map(b=>`<div class="row"><span class="ri r-ok">${svg('upcoming')}</span><div class="rb"><b>${b.kind==='deposit'?(b.dir==='out'?'بازگشت پول پیش ':'پول پیش '):''}${nf(b.a)} تومان</b><small>${esc(b.bank||'')}${b.acc?'، '+esc(b.acc):''}، ${fmtD(b.date)}</small></div>
     <div class="ra"><button class="mini ok" onclick="openBridge('${b.id}')">ثبت برای مستأجر</button><button class="dis" onclick="bridgeResolve('${b.id}',null)" aria-label="نادیده">✕</button></div></div>`).join('')}</div>`:''}
   <h3 class="sec">نیاز به اقدام</h3>
@@ -649,9 +797,10 @@ function itemRow(it){
     <div class="ra"><button class="mini ok" onclick="openPay('${it.cid}')">ثبت پرداخت</button><button class="mini" onclick="sendSms('${it.cid}')">پیامک</button>${x}</div></div>`;
   if(it.type==='upcoming') return `<div class="row"><span class="ri r-up">${svg('upcoming')}</span><div class="rb"><b>${who}</b><small>${nf(it.amount)} تومان، ${it.days===0?'سررسید امروز':toFa(it.days)+' روز دیگر'} (${fmtD(it.first)})</small></div>
     <div class="ra"><button class="mini ok" onclick="openPay('${it.cid}')">ثبت پرداخت</button><button class="mini" onclick="sendSms('${it.cid}')">پیامک</button>${x}</div></div>`;
-  if(it.type==='renew') return `<div class="row"><span class="ri r-ren">${svg('renew')}</span><div class="rb"><b>${who}</b><small>آخرین ماه قرارداد: ${fmtM(it.last)}</small></div>
+  if(it.type==='renew') return `<div class="row"><span class="ri r-ren">${svg('renew')}</span><div class="rb"><b>${who}</b><small>آخرین سررسید: ${fmtM(it.last)}</small></div>
     <div class="ra"><button class="mini ok" onclick="openRenew('${it.cid}')">تمدید</button>${x}</div></div>`;
   const q=byId(ST.cheques,it.qid);
+  if(q?.status==='bounced')return `<button class="row tap" onclick="go('cheques')"><span class="ri r-late">${svg('cheque')}</span><div class="rb"><b>چک برگشتی · ${who}</b><small>${nf(q.amount)} تومان · پیگیری در چک‌ها</small></div></button>`;
   return `<div class="row"><span class="ri r-chq">${svg('cheque')}</span><div class="rb"><b>چک ${who}</b><small>${nf(it.amount)} تومان، ${it.days<0?toFa(-it.days)+' روز گذشته':it.days===0?'سررسید امروز':toFa(it.days)+' روز دیگر'}${q&&q.number?`، شماره ${esc(q.number)}`:''}</small></div>
     <div class="ra"><button class="mini ok" onclick="chqAct('${it.qid}','cleared')">وصول شد</button><button class="mini bad" onclick="chqAct('${it.qid}','bounced')">برگشتی</button>${x}</div></div>`;
 }
@@ -704,20 +853,20 @@ function vProps(){
 
 // ---------------- Tab: Tenants ----------------
 function vTenants(){
-  const list=ST.contracts.filter(c=>c.status==='active'||ledger(c).balance!==0)
+  const list=ST.contracts.filter(c=>c.status==='active'||ledger(c).charges.some(x=>x.amount>x.paid)||ledger(c).advance||depositTotal(c).held||needsReview(c))
     .sort((a,b)=>(a.status===b.status?0:a.status==='active'?-1:1)||ledger(b).balance-ledger(a).balance);
   if(!list.length) return `<p class="calm">قرارداد فعالی وجود ندارد. از صفحهٔ املاک، برای هر ملک قرارداد ثبت کنید.</p>`;
   return `<h3 class="sec">مستأجران و مانده حساب</h3><div class="list">${list.map(c=>{const L=ledger(c);
     return `<button class="row tap" onclick="openStatement('${c.id}')"><span class="ri ${L.balance>0?'r-late':'r-ok'}">${svg(propOf(c.propertyId)&&propOf(c.propertyId).type==='com'?'shop':'home')}</span>
-    <div class="rb"><b>${esc(tenName(c))}${c.status!=='active'?' <span class="chip">پایان‌یافته</span>':''}</b><small>${esc(propName(c))}</small></div>
-    <div class="bal ${L.balance>0?'is-late':L.balance<0?'is-adv':''}">${L.balance===0?'تسویه':nf(Math.abs(L.balance))}<small>${L.balance>0?'بدهکار':L.balance<0?'بستانکار':''}</small></div></button>`;}).join('')}</div>`;
+    <div class="rb"><b>${esc(tenName(c))}${c.status!=='active'?' <span class="chip">پایان‌یافته</span>':''}</b><small>${esc(propName(c))}${depositTotal(c).held?' · ودیعه '+nf(depositTotal(c).held):''}${needsReview(c)?' · بررسی ودیعه':''}</small></div>
+    <div class="bal ${L.balance>0?'is-late':L.balance<0?'is-adv':''}">${L.balance===0?'بدون معوق':nf(Math.abs(L.balance))}<small>${L.balance>0?'بدهکار':L.balance<0?'بستانکار':''}</small></div></button>`;}).join('')}</div>`;
 }
 
 // ---------------- Tab: Cheques ----------------
 const CHQ_ST={pending:['در جریان','warn'],cleared:['وصول‌شده','ok'],bounced:['برگشتی','bad'],held:['نزد من','brass'],returned:['عودت‌شده','']};
 function vCheques(){
   const all=ST.cheques.slice().sort((a,b)=>cmpD(a.due,b.due));
-  const list=CHQ_F==='open'?all.filter(q=>q.status==='pending'||q.status==='held'):all;
+  const list=CHQ_F==='open'?all.filter(q=>q.status==='pending'||q.status==='held'||q.status==='bounced'):all;
   return `<div class="bar"><div class="seg"><button class="${CHQ_F==='open'?'on':''}" onclick="CHQ_F='open';render()">باز</button><button class="${CHQ_F==='all'?'on':''}" onclick="CHQ_F='all';render()">همه</button></div>
     <button class="btn pri sm" onclick="openCheque()">چک جدید</button></div>
   ${list.length?`<div class="list">${list.map(q=>{const c=ctrOf(q.contractId);const s=CHQ_ST[q.status]||['',''];
@@ -730,7 +879,11 @@ function vCheques(){
 async function chqAct(id,st){
   try{
     let d=today();
-    if(st==='cleared'){const q=byId(ST.cheques,id);if(q&&cmpD(q.due,d)>0)d=q.due;}
+    if(st==='cleared'){
+      const q=byId(ST.cheques,id);
+      if(q?.status==='cleared')return;
+      if(q&&similar(paymentsOf(q.contractId),q.amount,d).length&&!confirm('پرداخت هم‌مبلغ در این قرارداد ثبت شده است. وصول این چک جداگانه است؟'))return;
+    }
     setChequeStatus(id,st,d);await sv();ntf({cleared:'چک وصول و به‌عنوان پرداخت ثبت شد',bounced:'چک برگشتی ثبت شد',pending:'چک به حالت در جریان برگشت',returned:'عودت چک ثبت شد',held:'چک نزد شما ثبت شد'}[st]);render();
   }catch(e){ntf(e.message);}
 }
@@ -739,14 +892,14 @@ async function chqAct(id,st){
 function vReports(){
   const y=RY,t=today();
   let cash=0,mine=0,exp=0,alloc=0;const ag={a:0,b:0,c:0};
-  ST.properties.forEach(p=>{const col=collectedCash(p.id,y);cash+=col;mine+=col*(p.myShare/100);});
+  for(const x of cashShares(y)){cash+=x.mine+x.other;mine+=x.mine;}
   ST.contracts.forEach(c=>{const L=ledger(c);L.charges.forEach(x=>{if(x.y===y&&x.due){exp+=x.amount;alloc+=x.paid;}});
     const a=aging(c);ag.a+=a.a;ag.b+=a.b;ag.c+=a.c;});
   const rate=exp?Math.round(alloc/exp*100):0;
   const rows=ST.properties.map(p=>{const q=appraisal(p),Y=q.day&&!q.stale?yields(p.id,y):null;const c=activeContractOf(p.id);
     return `<tr><td><b>${esc(p.name)}</b><small>${appraisal(p).label}</small>${p.myShare<100?`<small>سهم ${toFa(p.myShare)}٪</small>`:''}</td><td>${nf(collectedCash(p.id,y))}</td>
     <td>${Y?toFa(Y.gross.toFixed(1))+'٪':'—'}</td><td>${Y&&Y.eff!=null?toFa(Y.eff.toFixed(1))+'٪':'—'}</td><td>${Y?toFa(Y.real.toFixed(1))+'٪':'—'}</td></tr>`;}).join('');
-  const deps=depositsHeld();const depSum=deps.reduce((s,c)=>s+c.deposit,0);
+  const deps=depositsHeld();const depSum=depStatus().deposits;
   const pbs=partnerBalances(y);
   return `<div class="bar"><div class="yr"><button onclick="RY++;render()" aria-label="سال بعد">‹</button><b>${toFa(y)}</b><button onclick="RY--;render()" aria-label="سال قبل">›</button></div></div>
   <section class="kpis">
@@ -757,14 +910,15 @@ function vReports(){
   </section>
   <h3 class="sec">بازده املاک</h3>
   <div class="tbl"><table><thead><tr><th>ملک</th><th>وصولی ${toFa(y)}</th><th>ناخالص</th><th>مؤثر</th><th>تحقق‌یافته</th></tr></thead><tbody>${rows||'<tr><td colspan="5">—</td></tr>'}</tbody></table></div>
-  <p class="note">محاسبه با ارزیابی معتبر فعلی انجام می‌شود. ناخالص = اجارهٔ فعلی × ۱۲ ÷ ارزش. مؤثر = همان ÷ (ارزش − ودیعه). تحقق‌یافته = وصولی نقدی سال ÷ ارزش.</p>
+  <p class="note">محاسبه با ارزیابی معتبر فعلی انجام می‌شود. ناخالص = اجارهٔ فعلی × ۱۲ ÷ ارزش. مؤثر = همان ÷ (ارزش − ماندهٔ ودیعهٔ دریافتی). تحقق‌یافته = وصولی نقدی سال ÷ ارزش.</p>
   <h3 class="sec">سنی‌بندی معوقات (امروز)</h3>
   <section class="aging"><div><small>تا ۳۰ روز</small><b>${nf(ag.a)}</b></div><div><small>۳۱ تا ۶۰ روز</small><b>${nf(ag.b)}</b></div><div class="${ag.c>0?'is-late':''}"><small>بیش از ۶۰ روز</small><b>${nf(ag.c)}</b></div></section>
   ${pbs.length?`<h3 class="sec">تسویه با شرکا (${toFa(y)})</h3><div class="list">${pbs.map(r=>`<div class="row col"><div class="rtop"><div class="rb"><b>${esc(r.partner)}</b><small>${r.props.map(esc).join('، ')}</small>
       <small>طلب من از او: ${nf(r.fromPartner)}، بدهی من به او: ${nf(r.toPartner)}، تسویه‌شده: ${nf(r.settledIn-r.settledOut)}</small></div>
       <div class="bal ${r.net>0?'is-adv':r.net<0?'is-late':''}">${r.net===0?'تسویه':nf(Math.abs(r.net))}<small>${r.net>0?'او بدهکار است':r.net<0?'من بدهکارم':''}</small></div></div>
-      ${r.net!==0?`<div class="ra"><button class="mini ok" onclick="openSettle('${esc(r.partner)}',${y},${r.net})">ثبت تسویه</button></div>`:''}</div>`).join('')}</div>`:''}
-  ${deps.length?`<h3 class="sec">دفتر ودیعه‌ها</h3><div class="list">${deps.map(c=>{const p=propOf(c.propertyId);return `<div class="row"><div class="rb"><b>${esc(tenName(c))}</b><small>${esc(propName(c))}، دریافت ${fmtD(c.depReceived)}${p&&p.collector==='partner'?`، نزد ${esc(p.partner||'شریک')}`:''}</small></div><div class="bal">${nf(c.deposit)}</div></div>`;}).join('')}</div>`:''}`;
+      ${r.net!==0?`<div class="ra"><button class="mini ok" data-partner="${esc(r.partner)}" onclick="openSettle(this.dataset.partner,${y},${r.net})">ثبت تسویه</button></div>`:''}</div>`).join('')}</div>`:''}
+  ${deps.length?`<h3 class="sec">دفتر ودیعه‌ها</h3><div class="list">${deps.map(c=>{const d=depositTotal(c);return `<button class="row tap" onclick="openDeposit('${c.id}')"><div class="rb"><b>${esc(tenName(c))}</b><small>${esc(propName(c))} · نزد من ${nf(d.me)} · نزد شریک ${nf(d.partner)}</small></div><div class="bal">${nf(d.held)}</div></button>`;}).join('')}</div>`:''}`;
+
 }
 
 // ---------------- Property sheet ----------------
@@ -785,10 +939,11 @@ function openProp(id){
   <label><input id="p_exclude"  type="checkbox" ${p?.excludeWealth?'checked':''}> خارج از سبد دارایی من (مثلاً فروخته‌شده یا صرفاً مدیریتی)</label>
   <div class="g2">${field('سهم من (٪)',`<input id="p_share" inputmode="decimal" value="${toFa(p?p.myShare:100)}" oninput="$('p_partner_box').hidden=toLn(this.value)>=100">`)}
   ${field('نام شریک',`<input id="p_partner" value="${esc(p?p.partner:'')}">`)}</div>
-  <div id="p_partner_box" ${!p||p.myShare>=100?'hidden':''}>${field('اجاره را چه کسی وصول می‌کند؟',`<select id="p_col"><option value="me"${!p||p.collector!=='partner'?' selected':''}>خودم</option><option value="partner"${p&&p.collector==='partner'?' selected':''}>شریک</option></select>`,'در پایان سال بر این اساس تسویه محاسبه می‌شود')}</div>
+  <div id="p_partner_box" ${!p||p.myShare>=100?'hidden':''}>${field('اجاره را چه کسی وصول می‌کند؟',`<select id="p_col"><option value="me"${!p||p.collector!=='partner'?' selected':''}>خودم</option><option value="partner"${p&&p.collector==='partner'?' selected':''}>شریک</option></select>`,'سهم و وصول‌کننده هنگام ثبت دریافت حفظ می‌شوند')}</div>
+  ${p?field('اعتبار تغییر سهم یا وصول‌کننده از',dateIn('p_from',today()),'پرداخت‌های ثبت‌شده با سهم قبلی محفوظ می‌مانند'):''}
   <button class="btn pri" onclick="saveProp('${p?p.id:''}')">ذخیرهٔ ملک</button>
   ${p?`<div class="divider"></div><h3 class="sec m0">قرارداد</h3>
-    ${c?`<div class="ctr"><p><b>${esc(tenName(c))}</b> از ${fmtM(c.periods[0].sy*12+c.periods[0].sm)}، تا پایان ${fmtM(lastIdx(c))}</p>
+    ${c?`<div class="ctr"><p><b>${esc(tenName(c))}</b> از ${fmtM(c.periods[0].sy*12+c.periods[0].sm)}، تا آخرین سررسید ${fmtM(lastIdx(c))}</p>
       <p>اجارهٔ فعلی ${nf(currentRent(c))} تومان، سررسید روز ${toFa(c.periods[c.periods.length-1].sd)} هر ماه${c.deposit?`، ودیعه ${nf(c.deposit)}`:''}</p>
       ${c.periods.length>1?`<p class="dim">${c.periods.map((q,i)=>`دورهٔ ${toFa(i+1)}: ${nf(q.rent)} تومان`).join('، ')}</p>`:''}</div>
       <div class="acts"><button class="btn" onclick="openStatement('${c.id}')">صورت‌حساب</button><button class="btn" onclick="openRenew('${c.id}')">تمدید</button>
@@ -814,13 +969,78 @@ async function saveProp(id){
     rec.valueDate=d;
   }
   let pid=id;
-  if(id) Object.assign(propOf(id),rec); else {pid=uid();ST.properties.push({id:pid,note:'',...rec});}
+  if(id){
+    if(JSON.stringify(ownership(prev))!==JSON.stringify(ownership(rec))){
+      const from=readDate('p_from'),last=prev.history?.at(-1)?.from;
+      if(!from||cmpD(from,today())>0||last&&cmpD(from,last)<0)return errIn('p_from','تاریخ تغییر نامعتبر است');
+      freezeHistory(ST);
+      prev.history=prev.history||[{from:null,owner:ownership(prev)}];
+      prev.history.push({from,owner:ownership(rec)});
+    }
+    Object.assign(prev,rec);
+  } else {pid=uid();ST.properties.push({id:pid,note:'',...rec});}
   await sv();ntf('ملک ذخیره شد');render();openProp(pid);if(propertyEnabled())ghDepPublish();
 }
 function askDelProp(id){
   const n=contractsOfProp(id).length;
   openSheet(`${sheetHead('حذف ملک')}<p>این ملک${n?` همراه ${toFa(n)} قرارداد و همهٔ پرداخت‌ها و چک‌هایش`:''} حذف می‌شود. این کار برگشت‌پذیر نیست.</p>
   <button class="btn danger" onclick="delProperty('${id}');sv().then(()=>{closeSheet();render();ntf('ملک حذف شد');})">حذف شود</button><button class="btn" onclick="openProp('${id}')">انصراف</button>`);
+}
+
+function needsReview(c){return !c.reviewed&&depositMoves(c).some(x=>x.legacy);}
+function openDeposit(cid,edit=''){
+  const c=ctrOf(cid),moves=depositMoves(c),d=depositTotal(c),x=byId(moves,edit);
+  const diff=c.deposit-d.held;
+  openSheet(`${sheetHead('گردش ودیعه',esc(propName(c))+' · '+esc(tenName(c)))}
+    <section class="kpis"><div><small>توافق قرارداد</small><b>${nf(c.deposit)}</b></div>
+    <div><small>مانده واقعی ثبت‌شده</small><b>${nf(d.held)}</b></div>
+    <div><small>نزد من</small><b>${nf(d.me)}</b></div><div><small>نزد شریک</small><b>${nf(d.partner)}</b></div></section>
+    <p class="note">دریافت ${nf(d.received)} · بازپرداخت ${nf(d.returned)} تومان
+    ${c.status==='active'&&diff?' · اختلاف با توافق '+nf(Math.abs(diff))+(diff>0?' کمتر':' بیشتر'):''}</p>
+    ${needsReview(c)?`<p class="owe">مبالغ قدیمی طبق ثبت کامل نسخهٔ قبل هستند. مبلغ، طرف و تاریخ هر ردیف را بررسی کنید. تا تأیید، ارسال وضعیت به سرمایه متوقف است.</p>
+    <button class="btn" onclick="confirmMoves('${cid}')">گردش قبلی را بررسی و تأیید کردم</button>`:''}
+    <div class="list">${moves.map(m=>`<button class="row tap" onclick="openDeposit('${cid}','${m.id}')">
+    <div class="rb"><b>${m.dir==='in'?'دریافت':'بازپرداخت'} · ${nf(m.amount)}</b>
+    <small>${fmtD(m.date)} · ${m.holder==='me'?'خودم':'شریک'} ${m.bankId?'· سرمایه':m.legacy?'· قدیمی':''}</small></div>‹</button>`).join('')}</div>
+    <h3 class="sec">${x?'اصلاح گردش':'گردش جدید'}</h3>
+    ${x?.bankId?'<p class="note">این ردیف به تراکنش بانکی متصل است.</p>':`
+    <div class="g2">${field('عملیات',`<select id="d_dir"><option value="in">دریافت</option><option value="out" ${(x?x.dir==='out':c.status==='ended')?'selected':''}>بازپرداخت</option></select>`)}
+    ${field('طرف',`<select id="d_holder"><option value="me">خودم</option><option value="partner" ${x?.holder==='partner'?'selected':''}>شریک</option></select>`)}</div>
+    ${field('مبلغ واقعی (تومان)',money('d_amount',x?.amount))}
+    ${field('تاریخ',dateIn('d_date',x?.date))}
+    <button class="btn pri" onclick="saveMove('${cid}','${edit}')">ذخیرهٔ گردش</button>`}
+    ${x?`<button class="btn danger" onclick="saveMove('${cid}','${edit}',true)">حذف ثبت از املاک</button>`:''}
+    <button class="btn" onclick="openStatement('${cid}')">صورت‌حساب</button>`);
+}
+async function confirmMoves(cid){
+  const c=ctrOf(cid);
+  try{checkMoves(depositMoves(c));c.reviewed=true;await sv();render();openDeposit(cid);}catch(e){ntf(e.message);}
+}
+async function saveMove(cid,id,remove=false){
+  const c=ctrOf(cid),moves=depositMoves(c),x=byId(moves,id);
+  try{
+    if(remove){
+      if(!x||!confirm('این ثبت از گردش ودیعه حذف شود؟ تراکنش بانکی در سرمایه تغییر نمی‌کند.'))return;
+      const next=moves.filter(m=>m!==x);checkMoves(next);c.moves=next;
+    }else{
+      const amount=toLn(val('d_amount')),date=readDate('d_date'),holder=val('d_holder'),dir=val('d_dir');
+      if(!date||cmpD(date,today())>0)return errIn('d_date','تاریخ واقعی را وارد کنید');
+      if(x){
+        if(x.bankId)return;
+        const next=moves.map(m=>m===x?{...m,amount,date,holder,dir}:m);
+        checkMoves(next);c.moves=next;
+      }else{
+        if(similar(moves,amount,date,dir,holder).length&&!confirm('گردش مشابهی وجود دارد. ثبت جداگانه انجام شود؟'))return;
+        recordDeposit(c,dir,amount,date,holder);
+      }
+    }
+    await sv();render();openDeposit(cid);
+  }catch(e){ntf(e.message);}
+}
+function checkTerms(prefix){
+  const rent=val(prefix+'_rent'),dep=val(prefix+'_dep');
+  if(![rent,dep].every(v=>/^\d*$/.test(normDigits(v).replace(/[,،٬\s]/g,''))&&Number.isSafeInteger(toLn(v))))return false;
+  return toLn(rent)>0||toLn(dep)>0;
 }
 
 // ---------------- Contract sheets ----------------
@@ -832,32 +1052,37 @@ function openContract(pid,cid){
   <div id="c_newten" ${c?'hidden':''}><div class="g2">${field('نام مستأجر','<input id="c_tname">')}${field('موبایل','<input id="c_tphone" inputmode="tel" dir="ltr">')}</div></div>
   ${c?`<p class="dim">مستأجر: ${esc(t?t.name:'')} <a href="#" onclick="openTenant('${c.tenantId}','${c.id}');return false">ویرایش مشخصات</a></p>`:''}
   ${field('تاریخ شروع قرارداد'+(c&&c.periods.length>1?' (دورهٔ جاری)':''),dateIn('c_start',start),'اولین اجاره یک ماه بعد، در همین روز سررسید می‌شود')}
-  <div class="g2">${field('اجارهٔ ماهانه (تومان)',money('c_rent',lp?lp.rent:0))}${field('مدت (ماه)',`<input id="c_dur" inputmode="numeric" value="${toFa(lp?lp.dur:12)}">`)}</div>
+  <div class="g2">${field('اجارهٔ ماهانه (رهن کامل بدون اجاره)',money('c_rent',lp?lp.rent:0))}${field('مدت (ماه)',`<input id="c_dur" inputmode="numeric" value="${toFa(lp?lp.dur:12)}">`)}</div>
   ${field('ودیعه (تومان)',money('c_dep',c?c.deposit:0))}
-  <label class="chk"><input type="checkbox" id="c_depok" ${c&&c.depReceived?'checked':''} onchange="$('c_depd').hidden=!this.checked"> ودیعه دریافت شده</label>
-  <div id="c_depd" ${c&&c.depReceived?'':'hidden'}>${field('تاریخ دریافت ودیعه',dateIn('c_depdate',c&&c.depReceived||start))}</div>
-  ${c?`<label class="chk"><input type="checkbox" id="c_depret" ${c.depReturned?'checked':''}> ودیعه بازگردانده شده</label>`:''}
+  ${c?`<button class="btn" onclick="openDeposit('${cid}')">گردش واقعی ودیعه · ${nf(depositTotal(c).held)}</button>`:`
+  <label class="chk"><input type="checkbox" id="c_depok" onchange="$('c_depd').hidden=!this.checked"> ودیعه را کامل دریافت کردم</label>
+  <div id="c_depd" hidden>${field('تاریخ دریافت ودیعه',dateIn('c_depdate',start))}
+  ${field('نزد',`<select id="c_holder"><option value="me">خودم</option><option value="partner">شریک</option></select>`)}</div>
+  <p class="note">برای دریافت جزئی پس از ذخیره، از گردش ودیعه استفاده کنید.</p>`}
+
   <button class="btn pri" onclick="saveContract('${pid}','${c?c.id:''}')">ذخیرهٔ قرارداد</button>
   ${c?`<button class="btn danger" onclick="askDelContract('${c.id}')">حذف قرارداد</button>`:''}`);
 }
 async function saveContract(pid,cid){
   const s=readDate('c_start');if(!s)return errIn('c_start','تاریخ شروع نامعتبر است');
-  const rent=toLn(val('c_rent'));if(!(rent>0))return errIn('c_rent','اجارهٔ ماهانه را وارد کنید');
+  const rent=toLn(val('c_rent'));if(!checkTerms('c'))return errIn('c_rent','اجاره یا مبلغ رهن را به تومان وارد کنید');
   const dur=parseInt(normDigits(val('c_dur')));if(!(dur>=1&&dur<=60))return errIn('c_dur','مدت باید بین ۱ تا ۶۰ ماه باشد');
   const dep=toLn(val('c_dep'));let depReceived=null;
-  if($('c_depok').checked){depReceived=readDate('c_depdate');if(!depReceived)return errIn('c_depdate','تاریخ دریافت ودیعه نامعتبر است');}
+  if($('c_depok')?.checked){depReceived=readDate('c_depdate');if(!dep||!depReceived||cmpD(depReceived,today())>0)return errIn('c_depdate','مبلغ یا تاریخ دریافت ودیعه نامعتبر است');}
   const per={sd:s.d,sm:s.m,sy:s.y,dur,rent};
   if(cid){
     const c=ctrOf(cid);
     if(c.periods.length>1&&pFirst(per)<=pLast(c.periods[c.periods.length-2]))return errIn('c_start','دورهٔ جاری با دورهٔ قبلی هم‌پوشانی دارد');
-    c.periods[c.periods.length-1]=per;c.deposit=dep;c.depReceived=depReceived;
-    c.depReturned=$('c_depret')&&$('c_depret').checked?(c.depReturned||today()):null;
+    c.moves=depositMoves(c);c.periods[c.periods.length-1]=per;c.deposit=dep;
+
   }else{
     if(activeContractOf(pid))return ntf('این ملک قرارداد فعال دارد؛ ابتدا آن را پایان دهید');
     let tid=val('c_ten');
     if(tid==='__new'){const n=val('c_tname').trim();if(!n)return errIn('c_tname','نام مستأجر را وارد کنید');
       tid=uid();ST.tenants.push({id:tid,name:n,phone:normDigits(val('c_tphone')).trim(),note:''});}
-    ST.contracts.push({id:uid(),propertyId:pid,tenantId:tid,periods:[per],deposit:dep,depReceived,depReturned:null,status:'active',endIdx:null,note:''});
+    const contract={id:uid(),propertyId:pid,tenantId:tid,periods:[per],deposit:dep,moves:[],status:'active',endIdx:null,note:''};
+    if(depReceived)recordDeposit(contract,'in',dep,depReceived,val('c_holder'));
+    ST.contracts.push(contract);
   }
   await sv();ntf('قرارداد ذخیره شد');render();openProp(pid);
 }
@@ -871,25 +1096,25 @@ function openRenew(cid){
   openSheet(`${sheetHead('تمدید قرارداد',esc(tenName(c))+'، '+esc(propName(c)))}
   <p class="dim">دورهٔ فعلی تا ${fmtM(lastIdx(c))} با اجارهٔ ${nf(lp.rent)} تومان. نرخ دوره‌های قبل در سوابق حفظ می‌شود.</p>
   ${field('شروع دورهٔ جدید',dateIn('r_start',{y:Math.floor(next/12),m:next%12,d:lp.sd}),'به‌طور معمول سالگرد قرارداد')}
-  <div class="g2">${field('اجارهٔ جدید (تومان)',money('r_rent',lp.rent))}${field('مدت (ماه)',`<input id="r_dur" inputmode="numeric" value="${toFa(12)}">`)}</div>
+  <div class="g2">${field('اجارهٔ جدید (رهن کامل بدون اجاره)',money('r_rent',lp.rent))}${field('مدت (ماه)',`<input id="r_dur" inputmode="numeric" value="${toFa(12)}">`)}</div>
   ${field('ودیعهٔ جدید (تومان)',money('r_dep',c.deposit),'اگر تغییری ندارد، دست نزنید')}
   <button class="btn pri" onclick="saveRenew('${cid}')">ثبت تمدید</button>`);
 }
 async function saveRenew(cid){
   const c=ctrOf(cid);const s=readDate('r_start');if(!s)return errIn('r_start','تاریخ نامعتبر است');
-  const rent=toLn(val('r_rent'));if(!(rent>0))return errIn('r_rent','اجاره را وارد کنید');
+  const rent=toLn(val('r_rent'));if(!checkTerms('r'))return errIn('r_rent','اجاره یا مبلغ رهن را به تومان وارد کنید');
   const dur=parseInt(normDigits(val('r_dur')));if(!(dur>=1&&dur<=60))return errIn('r_dur','مدت باید بین ۱ تا ۶۰ ماه باشد');
   const per={sd:s.d,sm:s.m,sy:s.y,dur,rent};
   if(pFirst(per)<=lastIdx(c))return errIn('r_start','شروع دورهٔ جدید با دورهٔ فعلی هم‌پوشانی دارد');
-  c.periods.push(per);c.deposit=toLn(val('r_dep'));c.status='active';c.endIdx=null;
+  c.moves=depositMoves(c);c.periods.at(-1).agreedDeposit=c.deposit;c.periods.push(per);c.deposit=toLn(val('r_dep'));c.status='active';c.endIdx=null;
   await sv();closeSheet();ntf('قرارداد تمدید شد');render();
 }
 function openEnd(cid){
   const c=ctrOf(cid);const li=Math.min(lastIdx(c),tIdx());
   openSheet(`${sheetHead('پایان قرارداد',esc(tenName(c)))}
-  <p class="dim">آخرین ماهی که اجاره به آن تعلق می‌گیرد را انتخاب کنید. ماه‌های بعد از آن از مطالبات حذف می‌شوند.</p>
+  <p class="dim">آخرین ماه سررسید (برای اجاره آبان، آذر) را انتخاب کنید. ماه‌های بعد از آن از مطالبات حذف می‌شوند.</p>
   <div class="g2">${field('ماه',`<select id="e_m">${MFA.map((n,i)=>`<option value="${i}"${i===li%12?' selected':''}>${n}</option>`).join('')}</select>`)}${field('سال',`<input id="e_y" inputmode="numeric" value="${toFa(Math.floor(li/12))}">`)}</div>
-  <label class="chk"><input type="checkbox" id="e_dep" ${c.depReturned?'checked':''}> ودیعه بازگردانده شد</label>
+  <p class="note">ماندهٔ ودیعه ${nf(depositTotal(c).held)} تومان است. بازپرداخت را جداگانه در گردش ودیعه ثبت کنید.</p>
   <button class="btn pri" onclick="saveEnd('${cid}')">ثبت پایان قرارداد</button>`);
 }
 async function saveEnd(cid){
@@ -897,8 +1122,9 @@ async function saveEnd(cid){
   if(!(y>1300))return errIn('e_y','سال نامعتبر است');
   const idx=y*12+m;const first=Math.min(...c.periods.map(pFirst));
   if(idx<first-1)return errIn('e_y','ماه پایان قبل از شروع قرارداد است');
-  c.endIdx=idx;c.status='ended';if($('e_dep').checked&&!c.depReturned)c.depReturned=today();
-  await sv();closeSheet();ntf('قرارداد پایان یافت');render();
+  if(idx>lastIdx(c))return errIn('e_y','ماه انتخابی خارج از قرارداد است');
+  c.endIdx=idx;c.status='ended';
+  await sv();closeSheet();ntf('قرارداد پایان یافت');render();openStatement(cid);
 }
 function openTenant(tid,cid){
   const t=tenOf(tid);
@@ -914,21 +1140,23 @@ async function saveTenant(tid,cid){
 // ---------------- Statement & payments ----------------
 function openStatement(cid,y){
   const c=ctrOf(cid);if(!c)return;const t=tenOf(c.tenantId);const L=ledger(c);
-  const years=[...new Set(L.charges.map(x=>x.y))];y=y||(years.includes(today().y)?today().y:years[years.length-1]);
-  const rows=L.charges.filter(x=>x.y===y);
+  const years=[...new Set(L.charges.map(x=>Math.floor((x.idx-1)/12)))];y=y||(years.includes(today().y)?today().y:years[years.length-1]||today().y);
+  const rows=L.charges.filter(x=>Math.floor((x.idx-1)/12)===y);
   const pays=paymentsOf(cid).slice().reverse();
   const stL={paid:'پرداخت‌شده',partial:'ناقص',late:'معوق',upcoming:'آینده',prepaid:'پیش‌پرداخت جزئی'};
   openSheet(`${sheetHead(esc(t?t.name:''),esc(propName(c)))}
-  <div class="stbal ${L.balance>0?'is-late':L.balance<0?'is-adv':''}"><small>${L.balance>0?'بدهکار':L.balance<0?'بستانکار (پیش‌پرداخت)':'حساب تسویه است'}</small><b>${nf(Math.abs(L.balance))}</b></div>
-  <div class="acts">${c.status==='active'?`<button class="btn pri" onclick="openPay('${cid}')">ثبت پرداخت</button><button class="btn" onclick="sendSms('${cid}')">پیامک</button>`:''}
+  <div class="stbal ${L.balance>0?'is-late':L.balance<0?'is-adv':''}"><small>${L.balance>0?'بدهکار':L.balance<0?'بستانکار (پیش‌پرداخت)':'اجارهٔ سررسیدشده تسویه است'}</small><b>${nf(Math.abs(L.balance))}</b></div>
+  <div class="acts">${L.advance&&L.overdue?`<p class="note">پیش‌پرداخت ${nf(L.advance)} · خالص بدهی ${nf(L.net)} تومان</p>`:''}
+  <button class="btn" onclick="openDeposit('${cid}')">ودیعه · مانده ${nf(depositTotal(c).held)} ${needsReview(c)?'· نیازمند بررسی':''}</button>
+  ${L.charges.some(x=>x.amount>x.paid)?`<button class="btn pri" onclick="openPay('${cid}')">ثبت پرداخت</button><button class="btn" onclick="sendSms('${cid}')">پیامک</button>`:''}
     <button class="btn" onclick="shareStatement('${cid}',${y})">تصویر صورت‌حساب</button>${t&&t.phone?`<a class="btn" href="tel:${esc(t.phone)}">تماس</a>`:''}
     <button class="btn" onclick="openTenant('${c.tenantId}','${cid}')">مشخصات</button></div>
   ${years.length>1?`<div class="seg yrs">${years.map(v=>`<button class="${v===y?'on':''}" onclick="openStatement('${cid}',${v})">${toFa(v)}</button>`).join('')}</div>`:''}
   <div class="tbl"><table><thead><tr><th>اجارهٔ ماه</th><th>مبلغ</th><th>پرداخت‌شده</th><th>وضعیت</th></tr></thead><tbody>
-  ${rows.map(x=>`<tr><td>${MFA[covM(x.idx)]}<small>سررسید ${toFa(x.d)} ${MFA[x.m]}</small></td><td>${nf(x.amount)}</td><td>${nf(x.paid)}</td><td><span class="chip st-${x.status}">${stL[x.status]}</span></td></tr>`).join('')||'<tr><td colspan="4">—</td></tr>'}
+  ${rows.map(x=>`<tr><td>${fmtM(x.idx-1)}<small>سررسید ${toFa(x.d)} ${MFA[x.m]}</small></td><td>${nf(x.amount)}</td><td>${nf(x.paid)}</td><td><span class="chip st-${x.status}">${stL[x.status]}</span></td></tr>`).join('')||'<tr><td colspan="4">—</td></tr>'}
   </tbody></table></div>
   <h3 class="sec">پرداخت‌ها</h3>
-  ${pays.length?`<div class="list">${pays.map(p=>`<div class="row"><div class="rb"><b>${nf(p.amount)} تومان</b><small>${fmtD(p.date)}، ${METHOD[p.method||'']}${(L.cover[p.id]||[]).length?`، بابت اجارهٔ ${[...new Set(L.cover[p.id])].map(i=>MFA[covM(i)]).join('، ')}`:''}${p.note?`، ${esc(p.note)}`:''}</small></div>
+  ${pays.length?`<div class="list">${pays.map(p=>`<div class="row"><div class="rb"><b>${nf(p.amount)} تومان</b><small>${fmtD(p.date)}${cmpD(p.date,today())>0?" (آینده، خارج از وصولی)":""}، ${METHOD[p.method||'']}${(L.cover[p.id]||[]).length?`، بابت اجارهٔ ${[...new Set(L.cover[p.id])].map(i=>fmtM(i-1)).join('، ')}`:''}${p.note?`، ${esc(p.note)}`:''}</small></div>
     <div class="ra"><button class="mini" onclick="openRetarget('${p.id}','${cid}')">ماه</button><button class="mini" onclick="shareReceipt('${p.id}')">رسید</button><button class="mini bad" onclick="askDelPay('${p.id}','${cid}')">حذف</button></div></div>`).join('')}</div>`:'<p class="calm">پرداختی ثبت نشده است.</p>'}`);
 }
 function openPay(cid){
@@ -936,17 +1164,18 @@ function openPay(cid){
   const next=L.charges.find(x=>x.paid<x.amount);
   const suggest=L.balance>0?L.balance:(next?next.amount-next.paid:currentRent(c));
   openSheet(`${sheetHead('ثبت پرداخت',esc(tenName(c))+'، '+esc(propName(c)))}
-  ${field('مبلغ (تومان)',money('y_amt',suggest),L.balance>0?`معوق فعلی ${nf(L.balance)} تومان`:next?`اجارهٔ بعدی: ${MFA[next.m]}`:'')}
+  ${field('مبلغ (تومان)',money('y_amt',suggest),L.balance>0?`معوق فعلی ${nf(L.balance)} تومان`:next?`اجارهٔ بعدی: ${fmtM(next.idx-1)}`:'')}
   ${field('تاریخ دریافت',dateIn('y_date',today()))}
-  ${field('بابت اجارهٔ کدام ماه؟',`<select id="y_t"><option value="">خودکار — ${(()=>{const s=payTarget(L.charges,{date:today()})||L.charges.find(x=>x.paid<x.amount);return s?'اجارهٔ '+MFA[covM(s.idx)]:'نزدیک‌ترین سررسید';})()}</option>${L.charges.filter(x=>x.paid<x.amount).slice(0,8).map(x=>`<option value="${x.idx}">اجارهٔ ${MFA[covM(x.idx)]} ${toFa(Math.floor((x.idx-1)/12))} — مانده ${nf(x.amount-x.paid)}</option>`).join('')}</select>`,'مبلغ اضافه، اول به قدیمی‌ترین ماهِ پرداخت‌نشده می‌رود')}
-  ${field('روش',`<select id="y_m"><option value="transfer">کارت/واریز</option><option value="cash">نقد</option></select>`,'برای چک، از صفحهٔ چک‌ها ثبت کنید؛ با وصول، خودکار پرداخت می‌شود')}
+  ${field('بابت اجارهٔ کدام ماه؟',`<select id="y_t"><option value="">خودکار — ${(()=>{const s=payTarget(L.charges,{date:today()})||L.charges.find(x=>x.paid<x.amount);return s?'اجارهٔ '+MFA[covM(s.idx)]:'نزدیک‌ترین سررسید';})()}</option>${L.charges.filter(x=>x.paid<x.amount).map(x=>`<option value="${x.idx}">اجارهٔ ${MFA[covM(x.idx)]} ${toFa(Math.floor((x.idx-1)/12))} — مانده ${nf(x.amount-x.paid)}</option>`).join('')}</select>`,'مبلغ اضافه، اول به قدیمی‌ترین ماهِ پرداخت‌نشده می‌رود')}
+  ${field('روش',`<select id="y_m"><option value="transfer">کارت/واریز</option><option value="cash">نقد</option></select>`,'برای چک، از صفحهٔ چک‌ها ثبت کنید، با وصول، خودکار پرداخت می‌شود')}
   ${field('یادداشت','<input id="y_note">')}
   <button class="btn pri" onclick="savePay('${cid}')">ثبت پرداخت</button>`);
 }
 async function savePay(cid){
-  const amount=toLn(val('y_amt'));if(!(amount>0))return errIn('y_amt','مبلغ را وارد کنید');
-  const date=readDate('y_date');if(!date)return errIn('y_date','تاریخ نامعتبر است');
-  try{addPayment({contractId:cid,amount,date,method:val('y_m'),note:val('y_note').trim(),target:val('y_t')});await sv();ntf('پرداخت ثبت شد؛ رسید را از فهرست پرداخت‌ها بفرستید');render();openStatement(cid,date.y);}
+  const amount=toLn(val('y_amt'));if(!Number.isSafeInteger(amount)||!(amount>0))return errIn('y_amt','مبلغ را وارد کنید');
+  const date=readDate('y_date');if(!date||cmpD(date,today())>0)return errIn('y_date','تاریخ نامعتبر است');
+  if(similar(paymentsOf(cid),amount,date).length&&!confirm('پرداخت مشابهی قبلاً ثبت شده. این دریافت جداگانه است؟'))return;
+  try{addPayment({contractId:cid,amount,date,method:val('y_m'),note:val('y_note').trim(),target:val('y_t')});await sv();ntf('پرداخت ثبت شد؛ رسید را از فهرست پرداخت‌ها بفرستید');render();openStatement(cid);}
   catch(e){ntf(e.message);}
 }
 function askDelPay(pid,cid){
@@ -973,14 +1202,17 @@ function openCheque(id){
   ${field('بانک',`<input id="q_b" value="${esc(q?q.bank:'')}">`)}
   ${field('تاریخ سررسید',dateIn('q_d',q?q.due:today()))}
   <button class="btn pri" onclick="saveCheque('${q?q.id:''}')">ذخیرهٔ چک</button>
-  ${q?`<button class="btn danger" onclick="delCheque('${q.id}');sv().then(()=>{closeSheet();render();ntf('چک حذف شد');})">حذف چک${q.paymentId?' و پرداخت مرتبط':''}</button>`:''}`);
+  ${q?`<button class="btn danger" onclick="if(!confirm('حذف چک و پرداخت مرتبط را تأیید می‌کنید؟'))return;delCheque('${q.id}');sv().then(()=>{closeSheet();render();ntf('چک حذف شد');})">حذف چک${q.paymentId?' و پرداخت مرتبط':''}</button>`:''}`);
 }
 async function saveCheque(id){
-  const amount=toLn(val('q_a'));if(!(amount>0))return errIn('q_a','مبلغ را وارد کنید');
+  const amount=toLn(val('q_a'));if(!Number.isSafeInteger(amount)||!(amount>0))return errIn('q_a','مبلغ را وارد کنید');
   const due=readDate('q_d');if(!due)return errIn('q_d','تاریخ سررسید نامعتبر است');
   const rec={contractId:val('q_c'),amount,number:normDigits(val('q_n')).trim(),bank:val('q_b').trim(),due};
-  if(id){const q=byId(ST.cheques,id);Object.assign(q,rec);if(!q.paymentId)q.kind=val('q_k');
-    if(q.paymentId){const p=byId(ST.payments,q.paymentId);if(p){p.amount=amount;p.contractId=rec.contractId;}}}
+  if(id){const q=byId(ST.cheques,id);
+    if(q.paymentId&&(q.contractId!==rec.contractId||q.amount!==amount))return ntf('برای اصلاح مبلغ یا قرارداد، ابتدا وصول چک را برگردانید');
+    if(!q.paymentId&&q.kind!==val('q_k')){q.kind=val('q_k');q.status=q.kind==='rent'?'pending':'held';q.statusDate=null;}
+    Object.assign(q,rec);}
+
   else{const kind=val('q_k');ST.cheques.push({id:uid(),kind,...rec,status:kind==='rent'?'pending':'held',statusDate:null,paymentId:null,note:''});}
   await sv();closeSheet();ntf('چک ذخیره شد');render();
 }
@@ -991,11 +1223,11 @@ function openSettle(partner,y,net){
   <p class="dim">${net>0?`${esc(partner)} ${nf(net)} تومان به شما بدهکار است.`:`شما ${nf(-net)} تومان به ${esc(partner)} بدهکارید.`}</p>
   ${field('جهت',`<select id="s_dir"><option value="in"${net>0?' selected':''}>دریافت از شریک</option><option value="out"${net<0?' selected':''}>پرداخت به شریک</option></select>`)}
   ${field('مبلغ (تومان)',money('s_a',Math.abs(net)))}${field('تاریخ',dateIn('s_d',today()))}
-  <button class="btn pri" onclick="saveSettle('${esc(partner)}',${y})">ثبت تسویه</button>`);
+  <button class="btn pri" data-partner="${esc(partner)}" onclick="saveSettle(this.dataset.partner,${y})">ثبت تسویه</button>`);
 }
 async function saveSettle(partner,y){
-  const amount=toLn(val('s_a'));if(!(amount>0))return errIn('s_a','مبلغ را وارد کنید');
-  const date=readDate('s_d');if(!date)return errIn('s_d','تاریخ نامعتبر است');
+  const amount=toLn(val('s_a'));if(!Number.isSafeInteger(amount)||!(amount>0))return errIn('s_a','مبلغ را وارد کنید');
+  const date=readDate('s_d');if(!date||cmpD(date,today())>0)return errIn('s_d','تاریخ نامعتبر است');
   ST.settlements.push({id:uid(),partner,year:y,amount,dir:val('s_dir'),date,note:''});
   await sv();closeSheet();ntf('تسویه ثبت شد');render();
 }
@@ -1017,30 +1249,34 @@ function paperCanvas(h){
   return{cv,x};
 }
 function kv(x,y,k,v,big){x.textAlign='right';x.fillStyle='#6B7589';x.font="500 20px Vazirmatn";x.fillText(k,672,y);
-  x.textAlign='left';x.fillStyle='#16202E';x.font=(big?'800 34px':'700 22px')+' Vazirmatn';x.fillText(v,48,y);x.textAlign='right';}
+  x.textAlign='left';x.fillStyle='#16202E';x.font=(big?'800 34px':'700 22px')+' Vazirmatn';x.fillText(v,48,y,338);x.textAlign='right';}
 async function shareReceipt(pid){try{await _shareReceipt(pid);}catch(e){ntf(e.message);}}
 async function _shareReceipt(pid){
-  const p=byId(ST.payments,pid);if(!p)return;const c=ctrOf(p.contractId);const L=ledger(c);
+  const p=byId(ST.payments,pid);if(!p)return;const c=ctrOf(p.contractId);if(cmpD(p.date,today())>0)return ntf('دریافت آینده رسید ندارد');
+  const r=p.receipt;
+  const L=r||{};
   try{await document.fonts.load('700 22px Vazirmatn');await document.fonts.load('44px Lalezar');}catch(e){}
-  const {cv,x}=paperCanvas(640);
+  const {cv,x}=paperCanvas(730);
   x.fillStyle='#16202E';x.font="800 30px Vazirmatn";x.fillText('رسید دریافت اجاره',672,184);
-  let y=250;kv(x,y,'مستأجر',tenName(c));y+=56;kv(x,y,'ملک',propName(c));y+=56;kv(x,y,'تاریخ',fmtD(p.date));y+=56;
-  kv(x,y,'روش',METHOD[p.method||'']);y+=56;const cov=[...new Set(L.cover[p.id]||[])].map(i=>MFA[i%12]+' '+toFa(Math.floor(i/12)));
-  kv(x,y,'بابت',cov.join('، ')||'پیش‌پرداخت');y+=70;x.strokeStyle='#E3E6EC';x.beginPath();x.moveTo(48,y-40);x.lineTo(672,y-40);x.stroke();
-  kv(x,y,'مبلغ دریافتی',nf(p.amount)+' تومان',true);y+=60;kv(x,y,'ماندهٔ حساب پس از این پرداخت',L.balance>0?nf(L.balance)+' بدهکار':L.balance<0?nf(-L.balance)+' بستانکار':'تسویه');
+  let y=250;kv(x,y,'مستأجر',r?.tenant||tenName(c));y+=56;kv(x,y,'ملک',r?.property||propName(c));y+=56;kv(x,y,'تاریخ',fmtD(p.date));y+=56;
+  kv(x,y,'روش',METHOD[p.method||'']);y+=56;const cov=(r?.months||[]).map(i=>fmtM(i-1));
+  kv(x,y,'بابت',cov.join('، ')||(r?'پیش‌پرداخت':'سابقهٔ قدیمی'));y+=70;x.strokeStyle='#E3E6EC';x.beginPath();x.moveTo(48,y-40);x.lineTo(672,y-40);x.stroke();
+  kv(x,y,'مبلغ دریافتی',nf(p.amount)+' تومان',true);y+=60;kv(x,y,'ماندهٔ اجاره هنگام ثبت',!r?'ثبت نشده':L.balance>0?nf(L.balance)+' بدهکار':L.balance<0?nf(-L.balance)+' بستانکار':'تسویه');
+  y+=50;kv(x,y,'شناسهٔ رسید',p.id);
+  if(L.advance&&L.balance>0)kv(x,y+48,'پیش‌پرداخت جداگانه',nf(L.advance));
   await canvasShare(cv,'receipt.png','رسید اجاره');
 }
 async function shareStatement(cid,y){try{await _shareStatement(cid,y);}catch(e){ntf(e.message);}}
 async function _shareStatement(cid,y){
-  const c=ctrOf(cid);const L=ledger(c);const rows=L.charges.filter(x=>x.y===y);
+  const c=ctrOf(cid);const L=ledger(c);const rows=L.charges.filter(x=>Math.floor((x.idx-1)/12)===y);
   try{await document.fonts.load('700 22px Vazirmatn');await document.fonts.load('44px Lalezar');}catch(e){}
   const {cv,x}=paperCanvas(330+rows.length*46);
   x.fillStyle='#16202E';x.font="800 28px Vazirmatn";x.fillText(`صورت‌حساب ${tenName(c)}، سال ${toFa(y)}`,672,180);
   x.fillStyle='#6B7589';x.font="500 19px Vazirmatn";x.fillText(propName(c),672,214);
   let yy=268;x.font="700 19px Vazirmatn";x.fillStyle='#15243F';[['ماه',672],['اجاره',470],['پرداخت‌شده',290],['مانده',110]].forEach(([t,px])=>x.fillText(t,px,yy));
   x.font="500 20px Vazirmatn";rows.forEach(r=>{yy+=46;x.fillStyle=r.status==='late'?'#B5412E':'#16202E';
-    [[MFA[r.m],672],[nf(r.amount),470],[nf(r.paid),290],[nf(r.amount-r.paid),110]].forEach(([t,px])=>x.fillText(t,px,yy));});
-  yy+=62;x.fillStyle='#15243F';x.font="800 24px Vazirmatn";x.fillText(`ماندهٔ کل حساب: ${L.balance>0?nf(L.balance)+' بدهکار':L.balance<0?nf(-L.balance)+' بستانکار':'تسویه'}`,672,yy);
+    [[MFA[covM(r.idx)],672],[nf(r.amount),470],[nf(r.paid),290],[nf(r.amount-r.paid),110]].forEach(([t,px])=>x.fillText(t,px,yy));});
+  yy+=62;x.fillStyle='#15243F';x.font="800 24px Vazirmatn";x.fillText(`ماندهٔ اجاره: ${L.balance>0?nf(L.balance)+' بدهکار':L.balance<0?nf(-L.balance)+' بستانکار':'تسویه'}${L.advance&&L.overdue?' · پیش‌پرداخت '+nf(L.advance):''}`,672,yy);
   await canvasShare(cv,'statement.png','صورت‌حساب اجاره');
 }
 
@@ -1058,7 +1294,7 @@ function openSettings(){
   <p class="dim">سررسید اجاره‌ها و چک‌های ۱۲ ماه آینده با هشدار به تقویم گوشی اضافه می‌شود؛ حتی وقتی برنامه بسته است یادآوری می‌کند. بعد از هر تغییر مهم، دوباره اضافه کنید.</p>
   <button class="btn" onclick="exportICS()">افزودن سررسیدها به تقویم</button>
   <div class="divider"></div><h3 class="sec m0">داده‌ها</h3>
-  <button class="btn" onclick="doBackup()">تهیهٔ فایل پشتیبان (روی گوشی)</button>
+  <button class="btn" onclick="doBackup()">فایل پشتیبان محلی (JSON بدون رمز)</button>
   <label class="btn file">بازیابی از فایل پشتیبان<input type="file" accept=".json,application/json" onchange="restoreFile(this)"></label>
   <label class="btn file">ورود داده‌های اجاره از «سرمایه»<input type="file" accept=".json,application/json" onchange="importFile(this)"></label>`);
 }
@@ -1087,7 +1323,7 @@ async function restoreFile(input){
   try{const d=await readJSONFile(input);if(d.type!=='amlak-backup'||!d.state)throw new Error('این فایل پشتیبان «املاک» نیست');
     if(!confirm('همهٔ داده‌های فعلی با فایل پشتیبان جایگزین شود؟'))return;
     await dbSet('state_before_restore',JSON.parse(JSON.stringify(ST)));
-    ST=normalize(d.state);applyTheme();await sv();closeSheet();render();ntf('بازیابی انجام شد');
+    ST=validated(d.state);applyTheme();await sv('restore');closeSheet();render();ntf('بازیابی انجام شد');
   }catch(e){ntf(e.message);}finally{input.value='';}
 }
 async function importFile(input){
@@ -1106,12 +1342,13 @@ async function importFile(input){
 async function applyImport(){
   if(!window._pendingImport)return;
   await dbSet('state_before_import',JSON.parse(JSON.stringify(ST)));
-  ST=normalize(window._pendingImport);window._pendingImport=null;await sv();closeSheet();go('props');ntf('داده‌ها وارد شد');
+  try{ST=validated(window._pendingImport);}catch(e){return ntf(e.message);}window._pendingImport=null;await sv();closeSheet();go('props');ntf('داده‌ها وارد شد');
 }
 
 // ---------------- Boot ----------------
 async function boot(){
-  await loadState();applyTheme();
+  try{await loadState();}catch(e){writeBlocked=true;$('view').innerHTML=`<p class="owe">${esc(e.message)} اطلاعات دستگاه را پاک نکنید.</p>`;return;}
+  await loadGh();applyTheme();
   if(window.matchMedia) matchMedia('(prefers-color-scheme: dark)').addEventListener('change',()=>{if(ST.settings.theme==='auto')applyTheme();});
   const t=today();$('hdate').textContent=`${t.wd||''} ${fmtD(t)}`;
   render();
@@ -1126,12 +1363,15 @@ if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',
 // ---------------- Bridge sheet ----------------
 function openBridge(id){
   const b=(ST.bridge||[]).find(x=>x.id===id);if(!b)return;
-  const C=bridgeCandidates(b.a);
+  const C=b.kind==='deposit'?ST.contracts.map(c=>{
+    const d=depositTotal(c),expected=b.dir==='out'?d.me:c.deposit-d.held;
+    return {c,score:expected===b.a?3:0,balance:d.held};
+  }).sort((a,b)=>b.score-a.score):bridgeCandidates(b.a);
   if(!C.length)return ntf('قرارداد فعالی وجود ندارد');
   const dep=b.kind==='deposit';
   openSheet(`${sheetHead((dep?(b.dir==='out'?'بازگرداندن پول پیش ':'دریافت پول پیش '):'ثبت واریز ')+nf(b.a)+' تومان',esc(b.bank||'')+'، '+fmtD(b.date))}
   <p class="dim">${dep?'این پول پیش مربوط به کدام قرارداد است؟':'این مبلغ پرداخت کدام مستأجر است؟ موارد هم‌مبلغ در بالای فهرست آمده‌اند.'}</p>
-  <div class="list">${C.map(x=>`<button class="row tap" onclick="bridgeResolve('${b.id}','${x.c.id}')"><div class="rb"><b>${esc(tenName(x.c))}${x.score>=2?' <span class="chip ok">هم‌مبلغ</span>':''}</b><small>${esc(propName(x.c))}، ${x.balance>0?'معوق '+nf(x.balance):'بدون معوق'}، اجاره ${nf(currentRent(x.c))}</small></div></button>`).join('')}</div>
+  <div class="list">${C.map(x=>`<button class="row tap" onclick="bridgeResolve('${b.id}','${x.c.id}')"><div class="rb"><b>${esc(tenName(x.c))}${x.score>=2?' <span class="chip ok">هم‌مبلغ</span>':''}</b><small>${esc(propName(x.c))}، ${x.c.status==='ended'?'پایان‌یافته · ':''}${dep?'مانده ودیعه '+nf(x.balance):`${x.balance>0?'معوق '+nf(x.balance):'بدون معوق'}، اجاره ${nf(currentRent(x.c))}`}</small></div></button>`).join('')}</div>
   <button class="btn" onclick="bridgeResolve('${b.id}',null)">مربوط به اجاره نیست (نادیده)</button>`);
 }
 
@@ -1139,7 +1379,7 @@ function openBridge(id){
 function rentRoll(t){
   const L=activeContracts();if(!L.length)return'';const ci=tIdx(t);
   return `<h3 class="sec">وضعیت اجاره‌ها</h3><div class="list">${L.map(c=>{
-    const led=ledger(c,t);const bal=led.balance;const pays=paymentsOf(c.id);const lastP=pays[pays.length-1];
+    const led=ledger(c,t);const bal=led.balance;const pays=paymentsOf(c.id).filter(p=>cmpD(p.date,t)<=0);const lastP=pays[pays.length-1];
     const nx=led.charges.find(x=>x.paid<x.amount&&!x.due)||led.charges.find(x=>x.idx>ci);
     const chip=bal>0?`<span class="chip bad">بدهکار ${nf(bal)}</span>`:bal<0?`<span class="chip ok">پیش‌پرداخت ${nf(-bal)}</span>`:`<span class="chip ok">تسویه ✓</span>`;
     return `<button class="row tap col" onclick="openStatement('${c.id}')"><div class="rtop" style="width:100%"><div class="rb"><b>${esc(tenName(c))} ${chip}</b>
@@ -1167,7 +1407,7 @@ function openRetarget(pid,cid){
   ${L.charges.map(x=>`<button class="row tap" onclick="setTarget('${pid}','${cid}',${x.idx})"><div class="rb"><b>اجارهٔ ${MFA[covM(x.idx)]} ${toFa(Math.floor((x.idx-1)/12))}${p.target===x.idx?' ✓':''}</b><small>${nf(x.amount)} — پرداخت‌شده ${nf(x.paid)}</small></div></button>`).join('')}</div>
   <button class="btn" onclick="openStatement('${cid}')">بازگشت</button>`);
 }
-async function setTarget(pid,cid,idx){const p=byId(ST.payments,pid);if(!p)return;if(idx==null)delete p.target;else p.target=idx;await sv();render();openStatement(cid);ntf('ماهِ پرداخت به‌روز شد');}
+async function setTarget(pid,cid,idx){const p=byId(ST.payments,pid);if(!p)return;if(p.receipt&&!confirm('تخصیص حساب تغییر کند؟ رسید اصلی پرداخت با ماه زمان صدور حفظ می‌شود.'))return;if(idx==null)delete p.target;else p.target=idx;await sv();render();openStatement(cid);ntf('ماهِ پرداخت به‌روز شد');}
 
 // ============================================================
 // CLOUD BACKUP (Firebase) — same project & same account as «سرمایه».
@@ -1209,14 +1449,33 @@ function fbErrMsg(e){
 const cloudUser=()=>fbReady&&fbAuth?fbAuth.currentUser:null;
 function isDenied(e){return e&&(e.code==='permission-denied'||/permission/i.test(e.message||''));}
 // write: primary path, then fallback
-async function cloudWrite(payload){
-  const uid=cloudUser().uid;
-  if(ST.settings.cloudPath!=='field'){
-    try{await fbDb.collection('amlak_backups').doc(uid).set(payload);ST.settings.cloudPath='doc';return;}
-    catch(e){if(!isDenied(e))throw e;}
+async function cloudWrite(payload,silent){
+  await currentBook();const user=cloudUser().uid,mark='amlak-cloud:'+user;
+  const expected=localStorage.getItem(mark),version=uid();
+  async function write(field){
+    const ref=fbDb.collection(field?'backups':'amlak_backups').doc(user);
+    let allowed=null;
+    for(let i=0;i<2;i++){
+      try{
+        await fbDb.runTransaction(async tx=>{
+          const doc=await tx.get(ref),old=doc.exists?(field?doc.data().amlak:doc.data()):null;
+          if(old?.data&&(!expected||old.version!==expected)&&old.data!==allowed)throw Object.assign(Error('نسخهٔ ابری متفاوت است. پشتیبان را بررسی کنید.'),{conflict:old.data});
+          const out={...payload,version};
+          tx.set(ref,field?{amlak:out}:out,{merge:true});
+        });
+        localStorage.setItem(mark,version);ST.settings.cloudPath=field?'field':'doc';return;
+      }catch(e){
+        if(!e.conflict||silent||i||!confirm('پشتیبان Firebase متفاوت است. با نسخه این دستگاه جایگزین شود؟'))throw e;
+        allowed=e.conflict;
+      }
+    }
   }
-  await fbDb.collection('backups').doc(uid).set({amlak:payload},{merge:true});ST.settings.cloudPath='field';
+  if(ST.settings.cloudPath!=='field'){
+    try{return await write(false);}catch(e){if(!isDenied(e))throw e;}
+  }
+  await write(true);
 }
+
 async function cloudRead(){
   const uid=cloudUser().uid;
   try{const d=await fbDb.collection('amlak_backups').doc(uid).get();if(d.exists&&d.data().data)return d.data();}
@@ -1225,13 +1484,14 @@ async function cloudRead(){
   return d.exists&&d.data().amlak?d.data().amlak:null;
 }
 async function cloudBackup(silent){
-  if(!cloudUser()||cloudBusy) return false;
+  if(writeBlocked||!cloudUser()||cloudBusy) return false;
   cloudBusy=true;
   try{
-    await cloudWrite({data:JSON.stringify(ST),appVersion:APP_VERSION,updatedAt:firebase.firestore.FieldValue.serverTimestamp()});
+    await currentBook();
+    await cloudWrite({data:JSON.stringify(ST),appVersion:APP_VERSION,updatedAt:firebase.firestore.FieldValue.serverTimestamp()},silent);cloudNotice="";
     cloudLast=Date.now();ST.settings.lastCloud=cloudLast;await sv(true);refreshCloudUI();
     if(!silent)ntf('پشتیبان ابری ذخیره شد');return true;
-  }catch(e){if(!silent)ntf('پشتیبان ابری انجام نشد: '+fbErrMsg(e));return false;}
+  }catch(e){cloudNotice="پشتیبان Firebase تأیید نشد. تنظیمات را بررسی کنید.";if(TAB==="today")render();if(!silent)ntf('پشتیبان ابری انجام نشد: '+fbErrMsg(e));return false;}
   finally{cloudBusy=false;}
 }
 function scheduleCloud(){if(!cloudUser())return;clearTimeout(cloudTimer);cloudTimer=setTimeout(()=>cloudBackup(true),6000);}
@@ -1242,7 +1502,7 @@ async function cloudRestore(){
     const obj=JSON.parse(p.data);
     if(!confirm('داده‌های فعلی این دستگاه با پشتیبان ابری جایگزین شود؟'))return;
     await dbSet('state_before_cloud_restore',JSON.parse(JSON.stringify(ST)));
-    ST=normalize(obj);applyTheme();await sv(true);closeSheet();render();ntf('بازیابی از ابر انجام شد');
+    ST=validated(obj);applyTheme();await sv('restore');closeSheet();render();ntf('بازیابی از ابر انجام شد');
   }catch(e){ntf('بازیابی ابری انجام نشد: '+fbErrMsg(e));}
 }
 async function cloudSignIn(mode){
@@ -1281,66 +1541,139 @@ async function fetchBridge(){
     if(typeof ghOn==='function'&&ghOn()) inbox=(await ghInboxRead()).data.items||{};   // v1.3: GitHub (no VPN)
     else if(cloudUser()){const d=await fbDb.collection('backups').doc(cloudUser().uid).get();inbox=(d.exists&&d.data().amlakInbox)||{};}
     else return 0;
-    const fresh=Object.values(inbox).filter(it=>it&&it.id&&!ST.bridgeDone[it.id]&&!(ST.bridge||[]).some(b=>b.id===it.id));
+    const fresh=Object.values(inbox).filter(it=>it&&safeId(it.id)&&validDay(it.date)&&Number.isSafeInteger(it.a)&&it.a>0&&!ST.bridgeDone[it.id]&&!(ST.bridge||[]).some(b=>b.id===it.id));
     if(!fresh.length)return 0;
     ST.bridge=(ST.bridge||[]).concat(fresh).sort((a,b)=>cmpD(a.date,b.date));
     await sv(true);if(TAB==='today')render();ntf(`🏦 ${toFa(fresh.length)} واریز جدید از «سرمایه»`);
     return fresh.length;
   }catch(e){return 0;}
 }
-async function bridgeResolve(id,contractId){
-  const b=(ST.bridge||[]).find(x=>x.id===id);if(!b)return;
+function similar(rows,amount,date,dir,holder){
+  return rows.filter(x=>x.amount===amount&&(!dir||x.dir===dir&&x.holder===holder)&&Math.abs(dayNum(x.date)-dayNum(date))<=3);
+}
+async function bridgeResolve(id,contractId,choice){
+  const b=ST.bridge.find(x=>x.id===id);
+  if(!b||ST.bridgeDone[id])return;
   try{
-    if(contractId&&b.kind==='deposit'){const c=ctrOf(contractId);
-      if(b.dir==='out')c.depReturned=b.date;else{c.depReceived=b.date;if(!c.deposit)c.deposit=b.a;}}
-    else if(contractId) addPayment({contractId,amount:b.a,date:b.date,method:'transfer',note:'پیامک '+(b.bank||'بانک')});
+    if(contractId){
+      const c=ctrOf(contractId),dep=b.kind==='deposit';
+      if(!c||!validDay(b.date)||cmpD(b.date,today())>0||!Number.isSafeInteger(b.a)||b.a<=0)throw Error('مبلغ، تاریخ یا قرارداد معتبر نیست');
+      if(!dep&&b.dir==='out')throw Error('برداشت بانکی دریافت اجاره نیست');
+      if(dep)c.moves=depositMoves(c);
+      const rows=dep?c.moves:paymentsOf(contractId);
+      const same=similar(rows,b.a,b.date,dep?b.dir:null,'me');
+      if(same.length&&!choice){
+        openSheet(`${sheetHead('بررسی پرداخت مشابه',esc(tenName(c))+' · '+nf(b.a)+' تومان · '+fmtD(b.date))}
+          <p class="note">برای جلوگیری از محاسبهٔ دوباره، ثبت قبلی را انتخاب کنید. اگر واریز مستقل است، جداگانه ثبت کنید.</p>
+          ${same.map(x=>`<button class="btn" ${x.bankId?'disabled':''} onclick="bridgeResolve('${id}','${contractId}','${x.id}')">${x.bankId?'قبلاً متصل شده':'اتصال به ثبت'} · ${fmtD(x.date)} · ${dep?'ودیعه':METHOD[x.method]||'اجاره'}</button>`).join('')}
+          <button class="btn" onclick="bridgeResolve('${id}','${contractId}','new')">ثبت جداگانه</button>
+          <button class="btn" onclick="closeSheet()">انصراف</button>`);
+        return;
+      }
+      if(choice&&choice!=='new'){
+        const x=byId(same,choice);
+        if(!x||x.bankId)throw Error('ثبت قبلی را دوباره بررسی کنید');
+        x.bankId=id;
+      }else if(dep)recordDeposit(c,b.dir,b.a,b.date,'me',id);
+      else addPayment({contractId,amount:b.a,date:b.date,method:'transfer',note:'پیامک '+(b.bank||'بانک')}).bankId=id;
+    }else if(!confirm('این مورد در املاک نادیده گرفته شود؟'))return;
+
     ST.bridgeDone[id]=Date.now();ST.bridge=ST.bridge.filter(x=>x.id!==id);
     await sv();closeSheet();render();ntf(contractId?'پرداخت ثبت شد':'نادیده گرفته شد');
-    if(typeof ghOn==='function'&&ghOn()) ghInboxRemove(id).catch(()=>{});
-    if(cloudUser()) fbDb.collection('backups').doc(cloudUser().uid).update({['amlakInbox.'+id]:firebase.firestore.FieldValue.delete()}).catch(()=>{});
+    if(ghOn())ghInboxRemove(id).catch(()=>{});
+    if(cloudUser()&&!ghOn()) fbDb.collection('backups').doc(cloudUser().uid).update({['amlakInbox.'+id]:firebase.firestore.FieldValue.delete()}).catch(()=>{});
   }catch(e){ntf(e.message);}
 }
-
 
 // ============================================================
 // GITHUB PRIVATE-REPO BACKUP (reachable in Iran without VPN)
 // Same repo/token as «سرمایه» works (different file). Config is device-only
-// (localStorage) — never inside ST or any backup. Each backup = one commit.
+// (device envelope) — never inside ST or any backup. Each backup = one commit.
 // ============================================================
 const GH_KEY='amlak_gh_cfg',GH_LAST='amlak_gh_last',GH_FILE='amlak-backup.json';
 let ghTimer=null,ghBusy=false;
-function ghCfg(){try{return JSON.parse(localStorage.getItem(GH_KEY)||'{}')||{};}catch(e){return{};}}
+// Device-bound envelope. This protects the stored strings, not a compromised origin.
+let ghSession={},ghNotice='',cloudNotice='';
+function ghCfg(){return ghSession;}
+async function rememberGh(c){
+  const key=await crypto.subtle.generateKey({name:'AES-GCM',length:256},false,['encrypt','decrypt']);
+  const iv=crypto.getRandomValues(new Uint8Array(12));
+  const data=await crypto.subtle.encrypt({name:'AES-GCM',iv},key,new TextEncoder().encode(JSON.stringify(c)));
+  await dbSet('githubEnvelope',{key,iv,data});
+  const saved=await dbGet('githubEnvelope');
+  const verified=await decryptCfg(saved);
+  if(JSON.stringify(verified)!==JSON.stringify(c))throw Error('خطا در ذخیره تنظیمات');
+  localStorage.removeItem(GH_KEY);
+  ghSession=c;
+}
+async function decryptCfg({key,iv,data}){
+  return JSON.parse(new TextDecoder().decode(await crypto.subtle.decrypt({name:'AES-GCM',iv},key,data)));
+}
+async function loadGh(){
+  try{
+    const old=JSON.parse(localStorage.getItem(GH_KEY)||'null');
+    if(old?.token){await rememberGh(old);return;}
+    const v=await dbGet('githubEnvelope');
+    ghSession=v?await decryptCfg(v):{};
+  }catch{ghNotice='اتصال GitHub نیاز به بررسی تنظیمات دارد';}
+}
+async function privateRepo(c){
+  const r=await ghFetch('',{},c);
+  if(!r.ok)throw Error(ghErr(r));
+  const repo=await r.json();
+  if(repo.private!==true||repo.full_name?.toLowerCase()!==(c.owner+'/'+c.repo).toLowerCase())throw Error('فقط مخزن خصوصی تأییدشده مجاز است');
+  return c===ghCfg()||!ghBusy;
+}
 function ghOn(){const c=ghCfg();return !!(c.owner&&c.repo&&c.token);}
 const b2s=b=>{let s='';const u=new Uint8Array(b);for(let i=0;i<u.length;i+=32768)s+=String.fromCharCode.apply(null,u.subarray(i,i+32768));return btoa(s);};
 const s2b=s=>Uint8Array.from(atob(s),c=>c.charCodeAt(0));
-async function ghKey(pass,salt,use){const km=await crypto.subtle.importKey('raw',new TextEncoder().encode(pass),{name:'PBKDF2'},false,['deriveKey']);
-  return crypto.subtle.deriveKey({name:'PBKDF2',salt,iterations:50000,hash:'SHA-256'},km,{name:'AES-GCM',length:256},false,[use]);}
+async function ghKey(pass,salt,use,iterations=600000){const km=await crypto.subtle.importKey('raw',new TextEncoder().encode(pass),{name:'PBKDF2'},false,['deriveKey']);
+  return crypto.subtle.deriveKey({name:'PBKDF2',salt,iterations,hash:'SHA-256'},km,{name:'AES-GCM',length:256},false,[use]);}
 async function ghEnc(obj,pass){const salt=crypto.getRandomValues(new Uint8Array(16)),iv=crypto.getRandomValues(new Uint8Array(12));
   const ct=await crypto.subtle.encrypt({name:'AES-GCM',iv},await ghKey(pass,salt,'encrypt'),new TextEncoder().encode(JSON.stringify(obj)));
-  return{amlakEnc:1,salt:b2s(salt),iv:b2s(iv),data:b2s(ct)};}
-async function ghDec(e,pass){const pt=await crypto.subtle.decrypt({name:'AES-GCM',iv:s2b(e.iv)},await ghKey(pass,s2b(e.salt),'decrypt'),s2b(e.data));return JSON.parse(new TextDecoder().decode(pt));}
-function ghFetch(path,opt){const c=ghCfg();opt=opt||{};
+  return{amlakEnc:1,iterations:600000,salt:b2s(salt),iv:b2s(iv),data:b2s(ct)};}
+async function ghDec(e,pass){const pt=await crypto.subtle.decrypt({name:'AES-GCM',iv:s2b(e.iv)},await ghKey(pass,s2b(e.salt),'decrypt',e.iterations===600000?600000:50000),s2b(e.data));return JSON.parse(new TextDecoder().decode(pt));}
+function ghFetch(path,opt,c=ghCfg()){opt=opt||{};
   const h={'Authorization':'Bearer '+c.token,'Accept':opt.accept||'application/vnd.github+json','X-GitHub-Api-Version':'2022-11-28'};if(opt.body)h['Content-Type']='application/json';
-  return fetch('https://api.github.com/repos/'+encodeURIComponent(c.owner)+'/'+encodeURIComponent(c.repo)+path,{method:opt.method||'GET',cache:'no-store',headers:h,body:opt.body});}
+  return fetch('https://api.github.com/repos/'+encodeURIComponent(c.owner)+'/'+encodeURIComponent(c.repo)+path,{method:opt.method||'GET',cache:'no-store',redirect:'error',credentials:'omit',headers:h,body:opt.body});}
 function ghErr(r){return r.status===401?'توکن نامعتبر یا منقضی است':r.status===403?'توکن اجازهٔ نوشتن در این ریپو را ندارد':r.status===404?'ریپو پیدا نشد یا توکن به آن دسترسی ندارد':'خطای GitHub ('+r.status+')';}
 async function ghBackup(silent){
-  if(!ghOn()||ghBusy)return false;ghBusy=true;const c=ghCfg();
-  try{const payload=JSON.stringify(c.pass?await ghEnc(ST,c.pass):ST);
-    let sha;const g=await ghFetch('/contents/'+GH_FILE);if(g.ok)sha=(await g.json()).sha;else if(g.status!==404)throw new Error(ghErr(g));
+  if(!ghOn()||ghBusy||writeBlocked)return false;
+  ghBusy=true;const c=ghCfg(),dest=propertyKey()+':backup',ver=currentRev;
+  try{
+    await currentBook();
+    if(!c.pass)throw Error('برای ادامه پشتیبان‌گیری GitHub، رمز پشتیبان تعیین کنید');
+    if(!await privateRepo(c)||c!==ghCfg())throw Error('اتصال تغییر کرد');
+    const payload=JSON.stringify(await ghEnc(ST,c.pass));
+    let sha;const g=await ghFetch('/contents/'+GH_FILE,{},c);
+    if(g.ok){
+      sha=(await g.json()).sha;
+      if(!sha)throw Error('نسخهٔ مقصد نامعلوم است');
+      if(sha!==localStorage.getItem(dest)){
+        if(silent||!confirm('نسخهٔ GitHub با آخرین پشتیبان این دستگاه تطبیق ندارد. پس از بررسی، دفتر این دستگاه به عنوان نسخه جدید ذخیره شود؟'))throw Error('نسخهٔ GitHub را بررسی و سپس «پشتیبان الان» را انتخاب کنید');
+      }
+    }else if(g.status!==404)throw Error(ghErr(g));
+    await currentBook();
+    if(c!==ghCfg()||currentRev!==ver)throw Error('دفتر یا مقصد تغییر کرده است');
+
     const t=today();const p=await ghFetch('/contents/'+GH_FILE,{method:'PUT',body:JSON.stringify({message:`املاک ${t.y}/${t.m+1}/${t.d} ${new Date().toTimeString().slice(0,5)} — ${APP_VERSION}`,content:b2s(new TextEncoder().encode(payload)),sha})});
     if(!p.ok)throw new Error(ghErr(p));
-    localStorage.setItem(GH_LAST,String(Date.now()));const el=$('gh-status');if(el)el.textContent=ghStatusText();
+    const hash=(await p.json()).content?.sha;
+    if(!hash)throw Error('پاسخ مقصد تأیید نشد');
+    localStorage.setItem(dest,hash);ghNotice='';
+    localStorage.setItem(GH_LAST,String(Date.now()));const el=$('gh-status');if(el)el.textContent=ghStatusText();if(TAB==='today')render();
     if(!silent)ntf('پشتیبان در GitHub ذخیره شد');return true;
-  }catch(e){if(!silent)ntf('پشتیبان GitHub: '+(e.message||'اتصال برقرار نشد'));return false;}finally{ghBusy=false;}}
+  }catch(e){ghNotice=e.message;if(TAB==='today')render();if(!silent)ntf('پشتیبان GitHub: '+(e.message||'اتصال برقرار نشد'));return false;}finally{ghBusy=false;}}
 // v1.3: «سرمایه» drops rent deposits into amlak-inbox.json in the same private repo
 async function ghInboxRead(){
+  const source=ghCfg();if(!await privateRepo(source)||source!==ghCfg())throw Error('اتصال تغییر کرد');
   const g=await ghFetch('/contents/amlak-inbox.json');if(g.status===404)return{sha:null,data:{items:{}}};
   if(!g.ok)throw new Error(ghErr(g));const j=await g.json();let data={items:{}};
   try{data=JSON.parse(new TextDecoder().decode(s2b(j.content.replace(/\n/g,''))));}catch(e){}
   if(!data.items)data.items={};return{sha:j.sha,data};
 }
 async function ghInboxRemove(id){
-  for(let i=0;i<3;i++){const {sha,data}=await ghInboxRead();if(!data.items[id])return true;delete data.items[id];
+  const origin=ghCfg();for(let i=0;i<3;i++){const {sha,data}=await ghInboxRead();if(!data.items[id])return true;if(origin!==ghCfg())return false;delete data.items[id];
     const p=await ghFetch('/contents/amlak-inbox.json',{method:'PUT',body:JSON.stringify({message:'صندوق املاک — ثبت شد',content:b2s(new TextEncoder().encode(JSON.stringify(data))),sha})});
     if(p.ok)return true;if(p.status!==409&&p.status!==422)return false;}
   return false;
@@ -1350,9 +1683,16 @@ function copyTok(id){const v=val(id);if(!v)return ntf('توکنی وارد نش�
 function ghSchedule(){if(!ghOn())return;clearTimeout(ghTimer);ghTimer=setTimeout(()=>{ghBackup(true);ghDepPublish();},15000);}
 // v1.10: publish deposits held to amlak-status.json so «سرمایه» can compare with its own deposit records
 // (deposits collected by a partner are listed but not counted — they never reached your accounts)
-function depStatus(){const L=depositsHeld().map(c=>{const p=propOf(c.propertyId);const prt=!!(p&&p.collector==='partner');
-  return{n:prt?'نزد شریک · خارج از جمع':'نزد مالک',dep:c.deposit,prt:prt?1:0};});
-  return{deposits:L.filter(x=>!x.prt).reduce((s,x)=>s+x.dep,0),list:L};}
+function depStatus(){
+  const list=[];
+  for(const c of depositsHeld()){
+    const d=depositTotal(c);
+    if(d.me)list.push({n:'نزد مالک',dep:d.me,prt:0});
+    if(d.partner)list.push({n:'نزد شریک · خارج از جمع',dep:d.partner,prt:1});
+  }
+  return{deposits:list.reduce((s,x)=>s+(x.prt?0:x.dep),0),list};
+}
+
 function propertyKey(){const c=ghCfg();return 'amlak_property_v1:'+c.owner+'/'+c.repo;}
 function propertyEnabled(){return ghOn()&&localStorage.getItem(propertyKey())==='yes';}
 async function togglePropertyBridge(){
@@ -1362,13 +1702,16 @@ async function togglePropertyBridge(){
   localStorage.setItem(propertyKey(),enabled?'no':'yes');render();await publishPropertyNow();
 }
 async function publishPropertyNow(){
+  if(ST.contracts.some(needsReview))return ntf("گردش ودیعه‌های قدیمی را از مستأجران بررسی کنید");
   ntf(await ghDepPublish(true)?'وضعیت ارسال شد':'ارسال تأیید نشد. خصوصی بودن مخزن و نسخهٔ دفتر را بررسی کنید.');
 }
 let depPublishing=false;
 async function ghDepPublish(manual=false){
-  if(!ghOn()||depPublishing)return false;
+  if(ST.contracts.some(needsReview)){if(manual)ntf('گردش ودیعه‌های قدیمی را از مستأجران بررسی کنید');return false;}
+  if(writeBlocked||!ghOn()||depPublishing)return false;
   depPublishing=true;
   try{
+    await currentBook();
     const dest=propertyKey(),stamp=dest+':time',last=dest+':last',st=depStatus();
     if(propertyEnabled())st.portfolio=propertySummary();
     const digest=async obj=>b2s(new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(JSON.stringify(obj)))));
@@ -1391,33 +1734,55 @@ async function ghDepPublish(manual=false){
     if(dest!==propertyKey()||propertyEnabled()!==!!st.portfolio)return false;
     const latest=depStatus();if(propertyEnabled())latest.portfolio=propertySummary();
     if(await digest(latest)!==key)return false;
+    await currentBook();if(dest!==propertyKey()||ST.contracts.some(needsReview))return false;
     const p=await ghFetch('/contents/amlak-status.json',{method:'PUT',body:JSON.stringify({message:'املاک — وضعیت تجمیعی',content:b2s(new TextEncoder().encode(JSON.stringify({v:1,at:Date.now(),...st}))),sha})});
     if(!p.ok)return false;
     localStorage.setItem(last,key);localStorage.setItem(stamp,String(Date.now()));localStorage.removeItem('amlak_dep_pub');return true;
   }catch{return false;}finally{depPublishing=false;}
 }
-document.addEventListener('visibilitychange',()=>{if(!document.hidden){if(TAB==='props')render();ghDepPublish();}});
+document.addEventListener('visibilitychange',()=>{if(!document.hidden&&!writeBlocked&&lastGood){
+    const t=today();$('hdate').textContent=`${t.wd||''} ${fmtD(t)}`;
+    render();ghDepPublish();
+  }});
 window.addEventListener('online',()=>ghDepPublish());
-function ghStatusText(){if(!ghOn())return 'غیرفعال — بدون VPN کار می‌کند';const c=ghCfg();const l=+localStorage.getItem(GH_LAST)||0;
-  return `فعال — ${c.owner}/${c.repo}${c.pass?'، رمزنگاری‌شده':''}؛ `+(l?'آخرین پشتیبان '+new Date(l).toLocaleString('fa-IR'):'هنوز پشتیبانی ثبت نشده');}
+function ghStatusText(){if(ghNotice)return esc(ghNotice);if(ghOn()&&!ghCfg().pass)return 'نیاز به رمز پشتیبان';if(!ghOn())return 'غیرفعال — بدون VPN کار می‌کند';const c=ghCfg();const l=+localStorage.getItem(GH_LAST)||0;
+  return `فعال — ${esc(c.owner)}/${esc(c.repo)}${c.pass?'، رمزنگاری‌شده':''}؛ `+(l?'آخرین پشتیبان '+new Date(l).toLocaleString('fa-IR'):'هنوز پشتیبانی ثبت نشده');}
 function openGhSheet(){
-  let c=ghCfg();if(!c.token){try{const s=JSON.parse(localStorage.getItem('srm_gh_cfg')||'{}');if(s.token)c={owner:s.owner,repo:s.repo,token:s.token};}catch(e){}}
+  const c=ghCfg();
   openSheet(`${sheetHead('پشتیبان GitHub','بدون VPN؛ هر پشتیبان یک نسخه در تاریخچه')}
   <details><summary class="dim" style="cursor:pointer">راهنمای یک‌باره</summary><p class="dim" style="line-height:2">همان ریپوی خصوصی و توکنی که برای «سرمایه» ساخته‌اید کافی است (املاک در فایل جداگانهٔ <code>amlak-backup.json</code> ذخیره می‌شود). اگر هنوز نساخته‌اید: ریپوی Private ← Fine-grained token فقط برای همان ریپو با Contents: Read and write.</p></details>
   ${field('نام کاربری GitHub',`<input id="gh-owner" dir="ltr" value="${esc(c.owner||'ahmadr59-ops')}">`)}
   ${field('نام ریپو',`<input id="gh-repo" dir="ltr" value="${esc(c.repo||'sarmaye-backup')}">`)}
   ${field('توکن دسترسی',`<input id="gh-token" type="password" dir="ltr" value="${esc(c.token||'')}">`,'فقط روی همین دستگاه ذخیره می‌شود')}
-  <button class="btn" onclick="copyTok('gh-token')">📋 کپی توکن (برای «سرمایه» و «صرافی»)</button>
-  ${field('رمز رمزنگاری (اختیاری)',`<input id="gh-pass" type="password" dir="ltr" value="${esc(c.pass||'')}">`,'اگر فراموش شود، پشتیبان‌ها قابل بازیابی نیستند')}
+
+  ${field('رمز پشتیبان GitHub (ضروری برای ارسال)',`<input id="gh-pass" type="password" dir="ltr" value="${esc(c.pass||'')}">`,'اگر فراموش شود، پشتیبان‌ها قابل بازیابی نیستند')}
   <button class="btn pri" onclick="saveGh()">ذخیره و آزمایش اتصال</button>
   <div class="acts"><button class="btn" onclick="ghBackup(false)">پشتیبان الان</button><button class="btn" onclick="ghHist()">نسخه‌ها و بازیابی</button></div>
+  <p class="note">رمز را جداگانه نگه دارید. آزمایش اتصال فقط خصوصی بودن مخزن را بررسی می‌کند. فایل وضعیت و صندوق ارتباط با سرمایه رمز جداگانه ندارند.</p>
   <div id="gh-hist"></div>
   ${ghOn()?`<button class="btn danger" onclick="ghOff()">غیرفعال کردن روی این دستگاه</button>`:''}
   <button class="btn" onclick="openSettings()">بازگشت به تنظیمات</button>`);}
 async function saveGh(){const c={owner:val('gh-owner').trim(),repo:val('gh-repo').trim(),token:val('gh-token').trim(),pass:val('gh-pass')};
   if(!c.owner||!c.repo||!c.token)return ntf('نام کاربری، ریپو و توکن را وارد کنید');
-  localStorage.setItem(GH_KEY,JSON.stringify(c));ntf('آزمایش اتصال…');if(await ghBackup(false))openGhSheet();}
-function ghOff(){if(!confirm('پشتیبان GitHub روی این دستگاه غیرفعال شود؟'))return;localStorage.removeItem(propertyKey());localStorage.removeItem(GH_KEY);localStorage.removeItem(GH_LAST);openSettings();}
+  try{
+    if(ghBusy||depPublishing)return ntf('پس از پایان ارسال دوباره امتحان کنید');
+    if(!/^[a-zA-Z0-9_-]+$/.test(c.owner)||!/^[a-zA-Z0-9_.-]+$/.test(c.repo))return ntf('نام مخزن نامعتبر است');
+    if(c.pass&&c.pass!==ghCfg().pass&&c.pass.length<12)return ntf('رمز جدید حداقل ۱۲ نویسه باشد');
+    if(!await privateRepo(c))return;
+    if(c.owner!==ghCfg().owner||c.repo!==ghCfg().repo)localStorage.removeItem(GH_LAST);
+    await rememberGh(c);ghNotice='';openGhSheet();render();
+    ntf('مخزن خصوصی تأیید شد. برای ارسال، پشتیبان الان را بزنید.');
+  }catch(e){ntf(e.message);}
+}
+async function ghOff(){
+  if(!confirm('پشتیبان GitHub روی این دستگاه غیرفعال شود؟'))return;
+  clearTimeout(ghTimer);
+  try{
+    await dbSet('githubEnvelope',null);localStorage.removeItem(propertyKey());localStorage.removeItem(GH_KEY);
+    localStorage.removeItem(GH_LAST);ghSession={};ghNotice='';openSettings();render();
+  }catch{ntf('قطع اتصال ذخیره نشد');}
+}
+
 async function ghHist(){const b=$('gh-hist');b.innerHTML='<p class="dim">در حال دریافت…</p>';
   try{const r=await ghFetch('/commits?path='+GH_FILE+'&per_page=15');if(!r.ok)throw new Error(ghErr(r));const H=await r.json();
     b.innerHTML=H.length?`<div class="list">${H.map(h=>`<button class="row tap" onclick="ghRestore('${h.sha}')"><div class="rb"><b>${esc(new Date(h.commit.committer.date).toLocaleString('fa-IR'))}</b><small>${esc(h.commit.message)}</small></div></button>`).join('')}</div>`:'<p class="dim">هنوز نسخه‌ای وجود ندارد</p>';
@@ -1425,11 +1790,17 @@ async function ghHist(){const b=$('gh-hist');b.innerHTML='<p class="dim">در ح
 async function ghRestore(sha){
   try{const r=await ghFetch('/contents/'+GH_FILE+'?ref='+sha,{accept:'application/vnd.github.raw+json'});if(!r.ok)throw new Error(ghErr(r));
     let d=JSON.parse(await r.text());
-    if(d.amlakEnc===1){const pass=ghCfg().pass||prompt('رمز رمزنگاری پشتیبان:');if(!pass)return;try{d=await ghDec(d,pass);}catch(e){return ntf('رمز اشتباه است');}}
+    if(d.amlakEnc===1){
+      let plain;
+      if(ghCfg().pass)try{plain=await ghDec(d,ghCfg().pass);}catch{}
+      if(!plain){const pass=prompt('رمز همین نسخه از پشتیبان:');if(!pass)return;
+        try{plain=await ghDec(d,pass);}catch{return ntf('رمز معتبر نیست یا فایل آسیب دیده است');}}
+      d=plain;
+    }
     if(!Array.isArray(d.properties)||!Array.isArray(d.contracts))return ntf('این نسخه فایل معتبر املاک نیست');
     if(!confirm('داده‌های فعلی این دستگاه با این نسخه جایگزین شود؟'))return;
     await dbSet('state_before_gh_restore',JSON.parse(JSON.stringify(ST)));
-    ST=normalize(d);applyTheme();await sv(true);closeSheet();render();ntf('بازیابی از GitHub انجام شد');
+    ST=validated(d);applyTheme();await sv('restore');closeSheet();render();ntf('بازیابی از GitHub انجام شد');
   }catch(e){ntf('بازیابی GitHub: '+(e.message||'اتصال برقرار نشد'));}}
 
 </script>
