@@ -259,7 +259,7 @@ input:not([type=checkbox]):not([type=radio]):not([type=file]),select,textarea{fo
 //   • Guarantee cheques are never payments.
 //   • Partner settlement is on a CASH basis per Jalali year.
 // ============================================================
-const APP_VERSION='v1.15.0';
+const APP_VERSION='v1.16.0';
 const FA='۰۱۲۳۴۵۶۷۸۹';
 const MFA=['فروردین','اردیبهشت','خرداد','تیر','مرداد','شهریور','مهر','آبان','آذر','دی','بهمن','اسفند'];
 const MSH=['فرو','ارد','خرد','تیر','مرد','شهر','مهر','آبا','آذر','دی','بهم','اسف'];
@@ -1741,13 +1741,21 @@ function ghSchedule(){Suite.schedule();if(!ghOn())return;clearTimeout(ghTimer);g
 // v1.10: publish deposits held to amlak-status.json so «سرمایه» can compare with its own deposit records
 // (deposits collected by a partner are listed but not counted — they never reached your accounts)
 function depStatus(){
-  const list=[];
+  // Same cut-off as the deposit ledger. Multiple contracts can share a property.
+  const list=[],held=new Map();
   for(const c of depositsHeld()){
     const d=depositTotal(c);
-    if(d.me)list.push({n:'نزد مالک',dep:d.me,prt:0});
+    if(d.me){
+      list.push({n:'نزد مالک',dep:d.me,prt:0});
+      held.set(c.propertyId,(held.get(c.propertyId)||0)+d.me);
+    }
     if(d.partner)list.push({n:'نزد شریک · خارج از جمع',dep:d.partner,prt:1});
   }
-  return{deposits:list.reduce((s,x)=>s+(x.prt?0:x.dep),0),list};
+  const result={deposits:list.reduce((s,x)=>s+(x.prt?0:x.dep),0),list};
+  // Keep the legacy total when a historical contract has no usable property key.
+  if([...held.keys()].every(id=>safeId(id)&&ST.properties.some(p=>p.id===id)))
+    result.byProperty=Array.from(held,([pid,amount])=>({pid,amount}));
+  return result;
 }
 
 function propertyKey(){const c=ghCfg();return 'amlak_property_v1:'+c.owner+'/'+c.repo;}
@@ -2524,7 +2532,7 @@ const Suite=(()=>{
     <div>${BookPort.summary(link)}</div>
     <button type="button" class="btn btns" onclick="Suite.sync(true)" ${busy?'disabled':''}>به‌روزرسانی دوطرفه</button>
     <button type="button" class="btn btns" onclick="Suite.off()" ${busy?'disabled':''}>قطع اتصال سبد در این دستگاه</button>`:
-    `<p>یک مخزن خصوصی GitHub در هر دو اپ تنظیم کنید. با اجازهٔ شما، نام کوتاه یا در نبود آن نام ملک، سهم و تغییرات ملک‌ها، جمع ودیعه، وضعیت تطبیق و تراکنش‌های انتخابی رمزگذاری می‌شوند. نام مستأجر، نشانی، حساب و پیامک منتقل نمی‌شوند. از نام غیرحساس استفاده کنید.</p>
+    `<p>یک مخزن خصوصی GitHub در هر دو اپ تنظیم کنید. با اجازهٔ شما، نام کوتاه یا در نبود آن نام ملک، سهم و تغییرات ملک‌ها، ماندهٔ ودیعه نزد شما به تفکیک ملک، وضعیت تطبیق و تراکنش‌های انتخابی رمزگذاری می‌شوند. نام مستأجر، نشانی، حساب و پیامک منتقل نمی‌شوند. از نام غیرحساس استفاده کنید.</p>
     ${owner?'':'<input id="book-key" aria-label="کد سبد از املاک" placeholder="C1-…" type="password" autocomplete="off" dir="ltr">'}
     <button type="button" class="btn btns" onclick="Suite.pair()" ${busy?'disabled':''}>${owner?'ساخت کد سبد برای سرمایه':'اتصال با کد سبد از املاک'}</button>`}
     ${code?`<p>کد محرمانه را اکنون در سرمایه ← بیشتر ← املاک وارد کنید. بعد از بستن، دوباره نشان داده نمی‌شود.</p>
