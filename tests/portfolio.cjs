@@ -10,26 +10,36 @@ const {chromium,webkit}=require('playwright');
    const ctx=await browser.newContext({locale:'fa-IR',timezoneId:'Asia/Tehran',viewport:{width:390,height:844},isMobile:true,hasTouch:true});
    const page=await ctx.newPage();
    page.on('pageerror',e=>errors.push(e.message));page.on('dialog',d=>d.accept());
-   // WebKit in the isolated container has no external DNS or CORS preflight server.
-   // Preserve method, headers and request body, route the mock GitHub host onto loopback.
-   if(process.env.WEBKIT)await page.addInitScript(()=>{
-     const send=window.fetch.bind(window);
-     window.fetch=(u,o)=>send(typeof u==='string'?u.replace('https://api.github.com/repos/mock/private',location.origin+'/repos/mock/private'):u,o);
-   });
-   await ctx.route(/^(https:|http:\/\/127\.0\.0\.1:8250\/repos\/mock\/private)/,async r=>{
-     const url=r.request().url().replace('http://127.0.0.1:8250/repos/','https://api.github.com/repos/');
-     if(!url.startsWith('https://api.github.com/repos/mock/private'))return r.abort();
-     if(url.endsWith('/mock/private'))return r.fulfill({json:{private:priv,full_name:'mock/private'}});
-     if(!url.includes('/contents/amlak-cost-v2-'))return r.abort();
+   // Chromium routes synthetic requests at the network layer. Offline WebKit
+   // uses the same handler on the page side, before the service worker.
+   function response(url,method,body){
+     if(url.endsWith('/mock/private'))return {json:{private:priv,full_name:'mock/private'}};
+     if(!url.includes('/contents/amlak-cost-v2-'))return {status:404,json:{}};
      const f=files.get(url);
-     if(r.request().method()==='PUT'){
-       assert.ok(priv);const b=r.request().postDataJSON();assert.equal(b.sha,f?.sha);
+     if(method==='PUT'){
+       assert.ok(priv);const b=JSON.parse(body);assert.equal(b.sha,f?.sha);
        const env=JSON.parse(Buffer.from(b.content,'base64').toString());
        assert.deepEqual(Object.keys(env),['v','iv','data']);
        const x={sha:'rev'+(++count),content:b.content};files.set(url,x);
-       return r.fulfill({json:{content:{sha:x.sha}}});
+       return {json:{content:{sha:x.sha}}};
      }
-     return f?r.fulfill({json:f}):r.fulfill({status:404,json:{}});
+     return f?{json:f}:{status:404,json:{}};
+   }
+   if(process.env.WEBKIT){
+     await page.exposeFunction('mockRepo',response);
+     await page.addInitScript(()=>{
+       const send=window.fetch.bind(window);
+       window.fetch=async(u,o)=>{
+         if(typeof u!=='string'||!u.startsWith('https://api.github.com/repos/mock/private'))return send(u,o);
+         const {status,json}=await window.mockRepo(u,o.method,o.body||'');
+         return new Response(JSON.stringify(json),{status:status||200,headers:{'Content-Type':'application/json'}});
+       };
+     });
+   }
+   await ctx.route(/^https:/,r=>{
+     const req=r.request(),url=req.url();
+     if(!url.startsWith('https://api.github.com/repos/mock/private'))return r.abort();
+     return r.fulfill(response(url,req.method(),req.postData()));
    });
    await page.goto('http://127.0.0.1:8250/'+name+'-APP/');
    return page;
