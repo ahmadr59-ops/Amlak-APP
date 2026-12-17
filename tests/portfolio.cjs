@@ -10,8 +10,14 @@ const {chromium,webkit}=require('playwright');
    const ctx=await browser.newContext({locale:'fa-IR',timezoneId:'Asia/Tehran',viewport:{width:390,height:844},isMobile:true,hasTouch:true});
    const page=await ctx.newPage();
    page.on('pageerror',e=>errors.push(e.message));page.on('dialog',d=>d.accept());
-   await ctx.route(/^https:/,async r=>{
-     const url=r.request().url();
+   // WebKit in the isolated container has no external DNS or CORS preflight server.
+   // Preserve method, headers and request body, route the mock GitHub host onto loopback.
+   if(process.env.WEBKIT)await page.addInitScript(()=>{
+     const send=window.fetch.bind(window);
+     window.fetch=(u,o)=>send(typeof u==='string'?u.replace('https://api.github.com/repos/mock/private',location.origin+'/repos/mock/private'):u,o);
+   });
+   await ctx.route(/^(https:|http:\/\/127\.0\.0\.1:8250\/repos\/mock\/private)/,async r=>{
+     const url=r.request().url().replace('http://127.0.0.1:8250/repos/','https://api.github.com/repos/');
      if(!url.startsWith('https://api.github.com/repos/mock/private'))return r.abort();
      if(url.endsWith('/mock/private'))return r.fulfill({json:{private:priv,full_name:'mock/private'}});
      if(!url.includes('/contents/amlak-cost-v2-'))return r.abort();
