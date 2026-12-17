@@ -1,8 +1,8 @@
 // Serve both app directories at 127.0.0.1:8250. All data and remote endpoints are synthetic.
 const assert=require('node:assert/strict');
-const {chromium}=require('playwright');
+const {chromium,webkit}=require('playwright');
 (async()=>{
- const browser=await chromium.launch({executablePath:process.env.CHROME||undefined});
+ const browser=process.env.WEBKIT?await webkit.launch():await chromium.launch({executablePath:process.env.CHROME||undefined});
  try{
  const files=new Map(),errors=[];
  let priv=true,count=0;
@@ -28,6 +28,7 @@ const {chromium}=require('playwright');
    await page.goto('http://127.0.0.1:8250/'+name+'-APP/');
    return page;
  }
+ console.log("Mobile engine", browser.browserType().name());
  const a=await app('Amlak'),s=await app('Sarmaye');
  await a.waitForFunction(()=>!!document.querySelector('#hdate').textContent);
  await s.waitForFunction(()=>ST.schemaVersion===2);
@@ -103,12 +104,12 @@ const {chromium}=require('playwright');
    smsqIdx=0;openSmsQueue();smsqSetTp('expense');el('smsq-cat').value='e1';el('smsq-acc').value='a';
    el('smsq-pid').value='p';el('smsq-mode').value='ratio';await smsqSave();
    if(ST.smsQueue.length||ST.tx[1]?.home?.mode!=='ratio'||!ST.tx[1].src)throw Error('SMS cost');
-   await Suite.sync(true);
+   if(!await Suite.sync(true))throw Error('SMS and deposit upload failed '+Suite.panel());
  });
  await a.evaluate(async()=>{
    await Suite.sync(true);
    if(JSON.stringify(Suite.current().data).includes('private-message'))throw Error('SMS leak');
-   const b=ST.bridge.find(b=>b.kind==='deposit');if(!b)throw Error('missing deposit');
+   const b=ST.bridge.find(b=>b.kind==='deposit');if(!b)throw Error('missing deposit '+JSON.stringify(Suite.current().data));
    await bridgeResolve(b.id,'c');await Suite.sync(true);
    const v=Portfolio.period(ST.properties[0]);
    if(v.opex!==100000||v.rent!==400000||depStatus().deposits!==900000)throw Error('deposit or SMS cost');
