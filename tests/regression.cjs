@@ -34,6 +34,34 @@ assert.match(root,/^\/[a-zA-Z0-9_/-]*$/);
   }
   function pay(amount=10*M,target=null,day=date){return addPayment({contractId:'C',date:day,amount,target});}
   let c=reset();
+  // For each day, compare the live label and balances with the committed allocation.
+  c.periods[0].sd=1;
+  const idx=charges(c)[0].idx;
+  let cases=0;
+  for(let d=1;d<=30;d++)for(const amount of [6*M,10*M])for(const alert of [false,true]){
+    NOW_OVERRIDE={...now,d};ST.payments=[];
+    const before=JSON.stringify(ST);
+    openPay(c.id,alert?idx:null);
+    if(val('y_t')!==(alert?String(idx):''))throw Error('wrong initial month');
+    $('y_amt').value=String(amount);$('y_amt').dispatchEvent(new Event('input'));
+    if(before!==JSON.stringify(ST))throw Error('preview mutated state');
+    const month=alert||d<=16?idx:idx+1;
+    const label=fmtM(month-1),hint=$('y_impact').textContent;
+    if(!$('y_submit').textContent.includes(label)||!hint.includes(label+' '+nf(10*M-amount)))throw Error('month or balance '+d+' '+hint);
+    const p=pay(amount,val('y_t'),today()),g=ledger(c);
+    if(g.cover[p.id][0]!==month||g.overdue!==(month===idx?10*M-amount:10*M)||g.advance!==(month===idx?0:amount))throw Error('posted balance '+d);
+    if(g.advance&&(!hint.includes('پیش‌پرداخت '+nf(g.advance))||!hint.includes('کل معوق '+nf(g.overdue))))throw Error('advance preview');
+    cases++;
+  }
+  check('rent preview and posted allocation across 120 combinations',cases===120);
+  NOW_OVERRIDE=now;ST.payments=[];openPay(c.id);
+  $('y_date_d').value='۵';$('y_date_d').dispatchEvent(new Event('input'));
+  check('editing date recalculates automatic rent month',$('y_submit').textContent.includes('آبان'));
+  $('y_t').value=String(idx+1);$('y_t').dispatchEvent(new Event('change'));
+  check('manual advance still available',$('y_submit').textContent.includes('آذر')&&$('y_impact').textContent.includes('پیش‌پرداخت'));
+  NOW_OVERRIDE={...now,m:9};pay(4*M,idx);openPay(c.id,idx);
+  check('multiple overdue months and prior partial payment',toLn(val('y_amt'))===16*M&&$('y_impact').textContent.includes('۲ ماه')&&ST.payments.length===1);
+  NOW_OVERRIDE=now;c=reset();
   await dbSet('state',JSON.parse(JSON.stringify(ST)));
   await loadState();
   const saved=await dbGet('state_before_112');
@@ -152,7 +180,7 @@ assert.match(root,/^\/[a-zA-Z0-9_/-]*$/);
  console.log(passed.length,'assertions passed',passed);
  await ctx.setOffline(true);await p.reload();
  await p.waitForFunction(()=>!!document.querySelector('#hdate').textContent);
- assert.deepEqual(await p.evaluate(()=>[APP_VERSION,ST.payments.length,ST.bridge.length]),['v1.16.0',1,1]);
+ assert.deepEqual(await p.evaluate(()=>[APP_VERSION,ST.payments.length,ST.bridge.length]),[release,1,1]);
  assert.deepEqual(errors,[]);console.log('offline reload passed');
  }finally{await browser.close();}
 })().catch(err=>{console.error(err);process.exitCode=1;});

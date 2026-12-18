@@ -227,6 +227,77 @@ input:not([type=checkbox]):not([type=radio]):not([type=file]),select,textarea{fo
 #portfolio .iv-line b{unicode-bidi:isolate;overflow-wrap:anywhere}
 #portfolio .note{font-size:13px}
 @media(max-width:360px){.prop-tools .btn{font-size:12px}.buy-box,.price-box{padding:10px}}
+
+/* One-handed actions, keyboard focus and desktop reading space */
+body.sheet-open{overflow:hidden}
+.sheet{max-height:92dvh;scroll-padding-bottom:112px;overscroll-behavior:contain}
+.sheet:focus{outline:none}
+.x,.ibtn,.dis{min-width:44px;min-height:44px}
+.mini,.seg button,.yr button,.sheet summary{min-height:44px}
+.mini{font-size:13px;padding:7px 10px}
+.sheet summary{padding-block:10px;cursor:pointer}
+.sheet input:not([type=checkbox]),.sheet select,.sheet textarea{font-size:16px}
+.sheet label,.sheet .f,.sheet .dt>*,.sheet .g2>*{min-width:0}
+.sheet .note,.sheet .dim{line-height:1.75}
+.sheet .confirm-bar{position:sticky;z-index:3;bottom:calc(-22px - var(--sb));padding:10px 0 calc(10px + var(--sb));margin-bottom:calc(-12px - var(--sb));background:var(--paper);border-top:1px solid var(--line);margin-top:12px}
+.confirm-bar .btn{margin-top:0;min-height:48px}
+.confirm-bar .impact{font-size:13px;line-height:1.7;color:var(--t1);font-weight:700;overflow-wrap:anywhere;max-height:15vh;overflow:auto}
+.impact:not(:empty){margin-bottom:8px}
+.sheet details.optional{border-top:1px solid var(--line);margin:8px 0;font-size:14px}
+.optional>summary{color:var(--t2);font-weight:700}
+.report-rows td{font-variant-numeric:tabular-nums}
+@media(max-width:540px){
+ .report-rows table,.report-rows tbody{display:block;width:100%}
+ .report-rows thead{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
+ .report-rows tr{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:7px 14px;padding:12px 14px;border-bottom:1px solid var(--line)}
+ .report-rows tr:last-child{border:0}
+ .report-rows td{display:block;min-width:0;white-space:normal;overflow-wrap:anywhere;text-align:right;padding:0;border:0;font-size:14px}
+ .report-rows td:first-child{grid-column:1/-1;font-weight:800}
+ .report-rows td[data-title]::before{display:block;content:attr(data-title);font-size:12px;color:var(--t2)}
+}
+@media(min-width:900px){
+ main,.tabs>div{max-width:1064px}
+ .hdr{padding-inline:max(24px,calc((100vw - 1032px)/2))}
+ .ov{align-items:center}
+ .sheet{border-radius:20px;max-height:90dvh}
+ .daily-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:22px;align-items:start}
+ .daily-grid>div{min-width:0}
+ .daily-grid .kpis{margin-top:16px}
+ .tabs button{font-size:14px}
+ main>.list,main>.tbl{max-width:100%}
+}
+
+.deposit-submit{position:sticky;bottom:0;z-index:2}
+@media(max-width:560px){
+  .daily-grid .row:has(>.ra){display:grid;grid-template-columns:auto minmax(0,1fr);gap:8px}
+  .daily-grid .row>.ra{grid-column:1/-1;justify-content:flex-start}
+  .daily-grid .row>.ra>.dis{margin-inline-start:auto}
+}
+@media(min-width:900px){main>.kpis{grid-template-columns:repeat(4,minmax(0,1fr))}}
+
+.related-rows{display:none}
+@media(min-width:1024px){
+ .sheet.split-panel{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.3fr);max-width:min(96vw,1064px);padding:0;overflow:hidden}
+ .selected-row,.related-rows{grid-row:1;overflow:auto;overscroll-behavior:contain;min-width:0;height:88dvh;position:relative}
+ .selected-row{grid-column:2;padding:18px}
+ .related-rows{display:block;grid-column:1;border-inline-end:1px solid var(--line);padding-block:10px}
+ .related-rows [aria-current],.related-rows button:hover{background:var(--bg);box-shadow:inset -4px 0 var(--brass)}
+}
+
+.rent-card{position:relative;border-bottom:1px solid var(--line)}
+.rent-card .rtop{padding-inline-end:105px}
+.rent-card .row{border:0}
+.rent-card .deposit-link{position:absolute;top:8px;left:8px;padding:0;border:0}
+@media(max-height:650px) and (max-width:560px){
+ .hdr{padding-block:calc(8px + var(--st)) 10px}
+ .daily-grid .hero{margin-top:10px;padding:12px}
+ .daily-grid .hero-n{font-size:30px}
+ .daily-grid .meter{margin:8px 0 5px}
+ .daily-grid .hkpis{gap:4px;margin-top:6px}
+ .daily-grid .hkpis div{padding:4px}
+ .daily-grid .sec{margin:12px 2px 6px}
+}
+.hero-n{overflow-wrap:anywhere}
 </style>
 </head>
 <body>
@@ -259,7 +330,7 @@ input:not([type=checkbox]):not([type=radio]):not([type=file]),select,textarea{fo
 //   • Guarantee cheques are never payments.
 //   • Partner settlement is on a CASH basis per Jalali year.
 // ============================================================
-const APP_VERSION='v1.16.0';
+const APP_VERSION='v1.17.0';
 const FA='۰۱۲۳۴۵۶۷۸۹';
 const MFA=['فروردین','اردیبهشت','خرداد','تیر','مرداد','شهریور','مهر','آبان','آذر','دی','بهمن','اسفند'];
 const MSH=['فرو','ارد','خرد','تیر','مرد','شهر','مهر','آبا','آذر','دی','بهم','اسف'];
@@ -377,10 +448,13 @@ function payTarget(ch,p){
   ch.forEach(x=>{const d=Math.abs(dayNum(x)-dp);if(d<bd&&x.paid<x.amount){best=x;bd=d;}});
   return best;
 }
-function ledger(c,asOf){
+function ledger(c,asOf,preview=null){
   asOf=asOf||today();
   const ch=charges(c).map(x=>({...x,paid:0,due:cmpD(x,asOf)<=0}));
   const pays=paymentsOf(c.id).filter(p=>cmpD(p.date,asOf)<=0);
+  // The new payment will be appended after existing same-day rows. Work on a copy.
+  if(preview)pays.push(preview);
+  if(preview)pays.sort((a,b)=>cmpD(a.date,b.date));
   const cover={};let credit=0,totalPaid=0;
   pays.forEach(p=>{
     let left=p.amount;totalPaid+=p.amount;cover[p.id]=[];
@@ -747,8 +821,36 @@ function sv(noCloud){
 
 // ---------------- Small UI helpers ----------------
 function ntf(m){const t=$('toast');t.textContent=m;t.classList.add('on');clearTimeout(ntf._t);ntf._t=setTimeout(()=>t.classList.remove('on'),2600);}
-function openSheet(html){if($('property-editor'))$('toast').classList.remove('on');$('sheet').innerHTML=html;$('ov').classList.add('on');}
-function closeSheet(){$('pair-token')?.remove();$('ov').classList.remove('on');}
+let sheetOpener=null;
+function openSheet(html){
+  const panel=$('sheet'),overlay=$('ov');
+  if(!overlay.classList.contains('on'))sheetOpener=document.activeElement;
+  if($('property-editor'))$('toast').classList.remove('on');
+  panel.classList.remove('split-panel');
+  panel.innerHTML=html;overlay.classList.add('on');document.body.classList.add('sheet-open');
+  panel.scrollTop=0;panel.tabIndex=-1;
+  panel.setAttribute('aria-label',panel.querySelector('h2')?.textContent||'جزئیات');
+  const first=panel.querySelector('[data-start]')||panel;
+  first.focus({preventScroll:true});
+  if(first.tagName==='INPUT')first.select();
+}
+function closeSheet(){
+  if(!$('ov').classList.contains('on'))return;
+  $('pair-token')?.remove();
+  $('ov').classList.remove('on');document.body.classList.remove('sheet-open');
+  const old=sheetOpener;sheetOpener=null;
+  (old?.isConnected&&old!==document.body?old:document.querySelector('.tabs .on'))?.focus({preventScroll:true});
+}
+document.addEventListener('keydown',e=>{
+  if(e.key!=='Tab'||!$('ov').classList.contains('on'))return;
+  const panel=$('sheet'),items=[...panel.querySelectorAll('button,input,select,textarea,summary,a[href],[tabindex]')]
+    .filter(x=>!x.disabled&&x.tabIndex>=0&&x.getClientRects().length&&getComputedStyle(x).visibility!=='hidden'&&
+      (!x.closest('details:not([open])')||x===x.closest('details:not([open])').querySelector('summary')));
+  const at=items.indexOf(document.activeElement);
+  if(at<0||(e.shiftKey?at===0:at===items.length-1)){
+    e.preventDefault();(items[e.shiftKey?items.length-1:0]||panel).focus();
+  }
+});
 function fmtIn(el){const v=toLn(el.value);el.value=v?nf(v):'';}
 function money(id,v,ph){return `<input id="${id}" inputmode="numeric" autocomplete="off" placeholder="${ph||'۰'}" value="${v?nf(v):''}" oninput="fmtIn(this)">`;}
 function dateIn(id,d){d=d||today();return `<div class="dt"><input id="${id}_d" inputmode="numeric" value="${toFa(d.d)}" aria-label="روز"><select id="${id}_m" aria-label="ماه">${MFA.map((n,i)=>`<option value="${i}"${i===d.m?' selected':''}>${n}</option>`).join('')}</select><input id="${id}_y" inputmode="numeric" value="${toFa(d.y)}" aria-label="سال"></div>`;}
@@ -810,7 +912,7 @@ function vToday(){
   const soon=ST.cheques.filter(q=>(q.status==='pending')&&dayNum(q.due)-dayNum(t)>0&&dayNum(q.due)-dayNum(t)<=30).sort((a,b)=>cmpD(a.due,b.due));
   const lb=Math.max(ST.settings.lastBackup||0,ST.settings.lastCloud||0,+(localStorage.getItem('amlak_gh_last')||0));const stale=!lb||(Date.now()-lb)>14*864e5;
   return `
-  <section class="hero">
+  <div class="daily-grid"><div><section class="hero">
     <p class="hero-l">مطالبات معوق</p>
     <p class="hero-n ${arrears>0?'is-late':''}">${nf(arrears)}<small>تومان</small></p>
     <div class="meter"><span style="width:${pct}%"></span></div>
@@ -822,15 +924,15 @@ function vToday(){
     <div class="ra"><button class="mini ok" onclick="openBridge('${b.id}')">ثبت برای مستأجر</button><button class="dis" onclick="bridgeResolve('${b.id}',null)" aria-label="نادیده">✕</button></div></div>`).join('')}</div>`:''}
   <h3 class="sec">نیاز به اقدام</h3>
   ${items.length?`<div class="list">${items.map(itemRow).join('')}</div>`:`<p class="calm">موردی برای امروز نیست.</p>`}
-  ${rentRoll(t)}
+  </div><div>${rentRoll(t)}
   ${soon.length?`<h3 class="sec">چک‌های ۳۰ روز آینده</h3><div class="list">${soon.map(q=>{const c=ctrOf(q.contractId);return `<div class="row"><span class="ri r-chq">${svg('cheque')}</span><div class="rb"><b>${nf(q.amount)} تومان</b><small>${esc(tenName(c))}، سررسید ${fmtD(q.due)}</small></div></div>`;}).join('')}</div>`:''}
-  ${stale?`<button class="nudge" onclick="doBackup()">آخرین پشتیبان ${lb?'بیش از دو هفته پیش':'هنوز گرفته نشده'} — الان پشتیبان بگیرید</button>`:''}`;
+  ${stale?`<button class="nudge" onclick="doBackup()">آخرین پشتیبان ${lb?'بیش از دو هفته پیش':'هنوز گرفته نشده'} — الان پشتیبان بگیرید</button>`:''}</div></div>`;
 }
 function itemRow(it){
   const c=ctrOf(it.cid);const who=`${esc(tenName(c))}<span class="dim">، ${esc(propName(c))}</span>`;
   const x=`<button class="dis" onclick="dismiss('${it.key}')" aria-label="نمایش نده">✕</button>`;
   if(it.type==='late') return `<div class="row"><span class="ri r-late">${svg('late')}</span><div class="rb"><b>${who}</b><small>معوق ${nf(it.amount)} تومان${it.count>1?`، ${toFa(it.count)} ماه`:''}، از ${fmtD(it.first)}</small></div>
-    <div class="ra"><button class="mini ok" onclick="openPay('${it.cid}')">ثبت پرداخت</button><button class="mini" onclick="sendSms('${it.cid}')">پیامک</button>${x}</div></div>`;
+    <div class="ra"><button class="mini ok" onclick="openPay('${it.cid}',${it.first.idx})">ثبت پرداخت</button><button class="mini" onclick="sendSms('${it.cid}')">پیامک</button>${x}</div></div>`;
   if(it.type==='upcoming') return `<div class="row"><span class="ri r-up">${svg('upcoming')}</span><div class="rb"><b>${who}</b><small>${nf(it.amount)} تومان، ${it.days===0?'سررسید امروز':toFa(it.days)+' روز دیگر'} (${fmtD(it.first)})</small></div>
     <div class="ra"><button class="mini ok" onclick="openPay('${it.cid}')">ثبت پرداخت</button><button class="mini" onclick="sendSms('${it.cid}')">پیامک</button>${x}</div></div>`;
   if(it.type==='renew') return `<div class="row"><span class="ri r-ren">${svg('renew')}</span><div class="rb"><b>${who}</b><small>آخرین سررسید: ${fmtM(it.last)}</small></div>
@@ -899,7 +1001,7 @@ function vTenants(){
     .sort((a,b)=>(a.status===b.status?0:a.status==='active'?-1:1)||ledger(b).balance-ledger(a).balance);
   if(!list.length) return `<p class="calm">قرارداد فعالی وجود ندارد. از صفحهٔ املاک، برای هر ملک قرارداد ثبت کنید.</p>`;
   return `<h3 class="sec">مستأجران و مانده حساب</h3><div class="list">${list.map(c=>{const L=ledger(c);
-    return `<button class="row tap" onclick="openStatement('${c.id}')"><span class="ri ${L.balance>0?'r-late':'r-ok'}">${svg(propOf(c.propertyId)&&propOf(c.propertyId).type==='com'?'shop':'home')}</span>
+    return `<button class="row tap" data-row-id="${esc(c.id)}" onclick="openStatement('${c.id}')"><span class="ri ${L.balance>0?'r-late':'r-ok'}">${svg(propOf(c.propertyId)&&propOf(c.propertyId).type==='com'?'shop':'home')}</span>
     <div class="rb"><b>${esc(tenName(c))}${c.status!=='active'?' <span class="chip">پایان‌یافته</span>':''}</b><small>${esc(propName(c))}${depositTotal(c).held?' · ودیعه '+nf(depositTotal(c).held):''}${needsReview(c)?' · بررسی ودیعه':''}</small></div>
     <div class="bal ${L.balance>0?'is-late':L.balance<0?'is-adv':''}">${L.balance===0?'بدون معوق':nf(Math.abs(L.balance))}<small>${L.balance>0?'بدهکار':L.balance<0?'بستانکار':''}</small></div></button>`;}).join('')}</div>`;
 }
@@ -939,8 +1041,8 @@ function vReports(){
     const a=aging(c);ag.a+=a.a;ag.b+=a.b;ag.c+=a.c;});
   const rate=exp?Math.round(alloc/exp*100):0;
   const rows=ST.properties.map(p=>{const q=appraisal(p),Y=q.day&&!q.stale?yields(p.id,y):null;const c=activeContractOf(p.id);
-    return `<tr><td><b>${esc(p.name)}</b><small>${appraisal(p).label}</small>${p.myShare<100?`<small>سهم ${toFa(p.myShare)}٪</small>`:''}</td><td>${nf(collectedCash(p.id,y))}</td>
-    <td>${Y?toFa(Y.gross.toFixed(1))+'٪':'—'}</td><td>${Y&&Y.eff!=null?toFa(Y.eff.toFixed(1))+'٪':'—'}</td><td>${Y?toFa(Y.real.toFixed(1))+'٪':'—'}</td></tr>`;}).join('');
+    return `<tr><td><b>${esc(p.name)}</b><small>${appraisal(p).label}</small>${p.myShare<100?`<small>سهم ${toFa(p.myShare)}٪</small>`:''}</td><td data-title="وصولی (تومان)">${nf(collectedCash(p.id,y))}</td>
+    <td data-title="ناخالص">${Y?toFa(Y.gross.toFixed(1))+'٪':'—'}</td><td data-title="مؤثر">${Y&&Y.eff!=null?toFa(Y.eff.toFixed(1))+'٪':'—'}</td><td data-title="تحقق‌یافته">${Y?toFa(Y.real.toFixed(1))+'٪':'—'}</td></tr>`;}).join('');
   const deps=depositsHeld();const depSum=depStatus().deposits;
   const pbs=partnerBalances(y);
   return `<div class="bar"><div class="yr"><button onclick="RY++;render()" aria-label="سال بعد">‹</button><b>${toFa(y)}</b><button onclick="RY--;render()" aria-label="سال قبل">›</button></div></div>
@@ -950,10 +1052,10 @@ function vReports(){
     <div><small>نرخ وصول اجارهٔ سررسیدشده</small><b>${toFa(rate)}٪</b></div>
     <div><small>ودیعه‌های نزد مالک</small><b>${nf(depSum)}</b></div>
   </section>
-  ${Portfolio.comparison()}
-  ${Portfolio.forecast()}
+  <div class="daily-grid"><div>${Portfolio.comparison()}
+  </div><div>${Portfolio.forecast()}</div></div>
   <details class="invest-more"><summary>وصولی سال و نسبت به قیمت فعلی</summary>
-  <div class="tbl"><table><thead><tr><th>ملک</th><th>وصولی ${toFa(y)}</th><th>ناخالص</th><th>مؤثر</th><th>تحقق‌یافته</th></tr></thead><tbody>${rows||'<tr><td colspan="5">—</td></tr>'}</tbody></table></div>
+  <div class="tbl report-rows"><table><thead><tr><th>ملک</th><th>وصولی ${toFa(y)} (تومان)</th><th>ناخالص</th><th>مؤثر</th><th>تحقق‌یافته</th></tr></thead><tbody>${rows||'<tr><td colspan="5">—</td></tr>'}</tbody></table></div>
   <p class="note">محاسبه با ارزیابی معتبر فعلی انجام می‌شود. ناخالص = اجارهٔ فعلی × ۱۲ ÷ ارزش. مؤثر = همان ÷ (ارزش − ماندهٔ ودیعهٔ دریافتی). تحقق‌یافته = وصولی نقدی سال ÷ ارزش.</p>
   </details><h3 class="sec">سنی‌بندی معوقات (امروز)</h3>
   <section class="aging"><div><small>تا ۳۰ روز</small><b>${nf(ag.a)}</b></div><div><small>۳۱ تا ۶۰ روز</small><b>${nf(ag.b)}</b></div><div class="${ag.c>0?'is-late':''}"><small>بیش از ۶۰ روز</small><b>${nf(ag.c)}</b></div></section>
@@ -1033,7 +1135,7 @@ function askDelProp(id){
 }
 
 function needsReview(c){return !c.reviewed&&depositMoves(c).some(x=>x.legacy);}
-function openDeposit(cid,edit=''){
+function openDeposit(cid,edit='',quick=false){
   const c=ctrOf(cid),moves=depositMoves(c),d=depositTotal(c),x=byId(moves,edit);
   const diff=c.deposit-d.held;
   openSheet(`${sheetHead('گردش ودیعه',esc(propName(c))+' · '+esc(tenName(c)))}
@@ -1047,13 +1149,13 @@ function openDeposit(cid,edit=''){
     <div class="list">${moves.map(m=>`<button class="row tap" onclick="openDeposit('${cid}','${m.id}')">
     <div class="rb"><b>${m.dir==='in'?'دریافت':'بازپرداخت'} · ${nf(m.amount)}</b>
     <small>${fmtD(m.date)} · ${m.holder==='me'?'خودم':'شریک'} ${m.bankId?'· سرمایه':m.legacy?'· قدیمی':''}</small></div>‹</button>`).join('')}</div>
-    <details class="invest-more" ${x?'open':''}><summary>${x?'اصلاح گردش':'+ ثبت دریافت یا بازپرداخت ودیعه'}</summary>
+    <details class="invest-more" ${x||quick?'open':''}><summary>${x?'اصلاح گردش':'+ ثبت دریافت یا بازپرداخت ودیعه'}</summary>
     ${x?.bankId?'<p class="note">این ردیف به تراکنش بانکی متصل است.</p>':`
     <div class="g2">${field('عملیات',`<select id="d_dir"><option value="in">دریافت</option><option value="out" ${(x?x.dir==='out':c.status==='ended')?'selected':''}>بازپرداخت</option></select>`)}
     ${field('طرف',`<select id="d_holder"><option value="me">خودم</option><option value="partner" ${x?.holder==='partner'?'selected':''}>شریک</option></select>`)}</div>
     ${field('مبلغ واقعی (تومان)',money('d_amount',x?.amount))}
     ${field('تاریخ',dateIn('d_date',x?.date))}
-    <button class="btn pri" onclick="saveMove('${cid}','${edit}')">ذخیرهٔ گردش</button>`}
+    <button class="btn pri deposit-submit" onclick="saveMove('${cid}','${edit}')">ذخیرهٔ گردش</button>`}
     ${x?`<button class="btn danger" onclick="saveMove('${cid}','${edit}',true)">حذف ثبت از املاک</button>`:''}
     </details><button class="btn" onclick="openStatement('${cid}')">صورت‌حساب</button>`);
 }
@@ -1203,18 +1305,67 @@ function openStatement(cid,y){
   <h3 class="sec">پرداخت‌ها</h3>
   ${pays.length?`<div class="list">${pays.map(p=>`<div class="row"><div class="rb"><b>${nf(p.amount)} تومان</b><small>${fmtD(p.date)}${cmpD(p.date,today())>0?" (آینده، خارج از وصولی)":""}، ${METHOD[p.method||'']}${(L.cover[p.id]||[]).length?`، بابت اجارهٔ ${[...new Set(L.cover[p.id])].map(i=>fmtM(i-1)).join('، ')}`:''}${p.note?`، ${esc(p.note)}`:''}</small></div>
     <div class="ra"><button class="mini" onclick="openRetarget('${p.id}','${cid}')">ماه</button><button class="mini" onclick="shareReceipt('${p.id}')">رسید</button><button class="mini bad" onclick="askDelPay('${p.id}','${cid}')">حذف</button></div></div>`).join('')}</div>`:'<p class="calm">پرداختی ثبت نشده است.</p>'}`);
+  if(TAB==='tenants')showRelatedRows(cid);
 }
-function openPay(cid){
-  const c=ctrOf(cid);const L=ledger(c);
-  const next=L.charges.find(x=>x.paid<x.amount);
-  const suggest=L.balance>0?L.balance:(next?next.amount-next.paid:currentRent(c));
-  openSheet(`${sheetHead('ثبت پرداخت',esc(tenName(c))+'، '+esc(propName(c)))}
-  ${field('مبلغ (تومان)',money('y_amt',suggest),L.balance>0?`معوق فعلی ${nf(L.balance)} تومان`:next?`اجارهٔ بعدی: ${fmtM(next.idx-1)}`:'')}
-  ${field('تاریخ دریافت',dateIn('y_date',today()))}
-  ${field('بابت اجارهٔ کدام ماه؟',`<select id="y_t"><option value="">خودکار — ${(()=>{const s=payTarget(L.charges,{date:today()})||L.charges.find(x=>x.paid<x.amount);return s?'اجارهٔ '+MFA[covM(s.idx)]:'نزدیک‌ترین سررسید';})()}</option>${L.charges.filter(x=>x.paid<x.amount).map(x=>`<option value="${x.idx}">اجارهٔ ${MFA[covM(x.idx)]} ${toFa(Math.floor((x.idx-1)/12))} — مانده ${nf(x.amount-x.paid)}</option>`).join('')}</select>`,'مبلغ اضافه، اول به قدیمی‌ترین ماهِ پرداخت‌نشده می‌رود')}
-  ${field('روش',`<select id="y_m"><option value="transfer">کارت/واریز</option><option value="cash">نقد</option></select>`,'برای چک، از صفحهٔ چک‌ها ثبت کنید، با وصول، خودکار پرداخت می‌شود')}
-  ${field('یادداشت','<input id="y_note">')}
-  <button class="btn pri" onclick="savePay('${cid}')">ثبت پرداخت</button>`);
+function showRelatedRows(id){
+  if(!window.matchMedia?.('(min-width:1024px)').matches)return;
+  const panel=$('sheet'),list=document.createElement('nav'),detail=document.createElement('div');
+  list.className='related-rows';list.setAttribute('aria-label','مستأجران');
+  let selected;
+  for(const row of document.querySelectorAll('#view [data-row-id]')){
+    const button=row.cloneNode(true);
+    if(row.dataset.rowId===String(id)){selected=button;button.setAttribute('aria-current','true');}
+    list.append(button);
+  }
+  if(!selected)return;
+  detail.className='selected-row';
+  detail.append(...panel.childNodes);
+  panel.classList.add('split-panel');
+  panel.append(detail,list);
+  list.scrollTop=selected.offsetTop-list.clientHeight/3;
+}
+function openPay(cid,fromDue=null){
+  const c=ctrOf(cid),L=ledger(c);
+  const unpaid=L.charges.filter(x=>x.paid<x.amount);
+  const first=unpaid.find(x=>x.idx===fromDue);
+  const suggest=L.overdue||((first||unpaid[0])?((first||unpaid[0]).amount-(first||unpaid[0]).paid):currentRent(c));
+  openSheet(`${sheetHead('ثبت دریافت اجاره',esc(tenName(c))+'، '+esc(propName(c)))}
+    ${field('مبلغ دریافتی (تومان)',money('y_amt',suggest).replace('<input','<input data-start'))}
+    ${field('بابت اجارهٔ کدام ماه؟',`<select id="y_t"><option value="">خودکار</option>${unpaid.map(x=>`<option value="${x.idx}" ${x===first?'selected':''}>${fmtM(x.idx-1)} · مانده ${nf(x.amount-x.paid)}</option>`).join('')}</select>`)}
+    ${field('تاریخ دریافت',dateIn('y_date',today()))}
+    ${field('روش',`<select id="y_m"><option value="transfer">کارت یا واریز</option><option value="cash">نقد</option></select>`)}
+    <details class="optional"><summary>یادداشت و راهنمای چک</summary>
+      ${field('یادداشت','<input id="y_note">')}<p class="note">چک را در بخش چک‌ها ثبت کنید تا هنگام وصول به حساب اجاره برود.</p></details>
+    <div class="confirm-bar"><div class="impact" id="y_impact" role="status"></div>
+      <button class="btn pri" id="y_submit" onclick="savePay('${cid}')">ثبت دریافت</button></div>`);
+  const update=()=>payPreview(cid);
+  for(const id of ['y_date_y','y_date_m','y_date_d','y_amt','y_t']){
+    $(id).addEventListener('input',update);$(id).addEventListener('change',update);
+  }
+  update();
+}
+function payPreview(cid){
+  const date=readDate('y_date'),amount=toLn(val('y_amt')),target=val('y_t'),c=ctrOf(cid);
+  const hint=$('y_impact'),auto=$('y_t').options[0],button=$('y_submit');
+  auto.textContent='خودکار';button.textContent='ثبت دریافت';
+  if(!date||cmpD(date,today())>0||!Number.isSafeInteger(amount)||amount<=0){
+    hint.textContent=!date||cmpD(date,today())>0?'تاریخ دریافت را بررسی کنید':'مبلغ معتبر وارد کنید';return;
+  }
+  const id=Symbol('draft'),draft={id,date,amount};
+  const predicted=ledger(c,today(),draft);
+  const first=predicted.cover[id][0];
+  auto.textContent='خودکار · '+(first==null?'اعتبار':fmtM(first-1));
+  if(target)draft.target=Number(target);
+  const plan=target?ledger(c,today(),draft):predicted;
+  const covered=plan.cover[id],idx=covered[0],month=idx==null?'اعتبار':fmtM(idx-1);
+  const charge=plan.charges.find(x=>x.idx===idx);
+  const parts=[];
+  if(charge)parts.push('ماندهٔ '+month+' '+nf(charge.amount-charge.paid));
+  if(covered.length>1)parts.push('تخصیص به '+toFa(covered.length)+' ماه');
+  if(plan.overdue||!charge)parts.push('کل معوق '+nf(plan.overdue));
+  if(plan.advance)parts.push('پیش‌پرداخت '+nf(plan.advance));
+  hint.textContent=parts.join(' · ')+' تومان';
+  button.textContent='ثبت دریافت · '+month;
 }
 async function savePay(cid){
   const amount=toLn(val('y_amt'));if(!Number.isSafeInteger(amount)||!(amount>0))return errIn('y_amt','مبلغ را وارد کنید');
@@ -1432,10 +1583,11 @@ function rentRoll(t){
     const led=ledger(c,t);const bal=led.balance;const pays=paymentsOf(c.id).filter(p=>cmpD(p.date,t)<=0);const lastP=pays[pays.length-1];
     const nx=led.charges.find(x=>x.paid<x.amount&&!x.due)||led.charges.find(x=>x.idx>ci);
     const chip=bal>0?`<span class="chip bad">بدهکار ${nf(bal)}</span>`:bal<0?`<span class="chip ok">پیش‌پرداخت ${nf(-bal)}</span>`:`<span class="chip ok">تسویه ✓</span>`;
-    return `<button class="row tap col" onclick="openStatement('${c.id}')"><div class="rtop" style="width:100%"><div class="rb"><b>${esc(tenName(c))} ${chip}</b>
+    return `<div class="rent-card"><button class="row tap col" onclick="openStatement('${c.id}')"><div class="rtop" style="width:100%"><div class="rb"><b>${esc(tenName(c))} ${chip}</b>
       <small>${esc(propName(c))} · اجاره ${nf(currentRent(c))}</small>
       <small>آخرین پرداخت: ${lastP?fmtD(lastP.date)+' ('+nf(lastP.amount)+')':'—'}${nx?` · سررسید بعدی: ${fmtD(nx)}`:''}</small></div></div>
-      ${monthStrip(c,t,led)}</button>`;}).join('')}</div>${rollLegend()}`;
+      ${monthStrip(c,t,led)}</button>
+      <div class="deposit-link"><button type="button" class="mini" aria-label="گردش ودیعهٔ ${esc(tenName(c))}" onclick="openDeposit('${c.id}','',true)">گردش ودیعه ‹</button></div></div>`;}).join('')}</div>${rollLegend()}`;
 }
 
 // ---------------- v1.6: one readable month strip for «امروز» and «املاک» ----------------
