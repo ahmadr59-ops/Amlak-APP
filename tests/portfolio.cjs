@@ -144,6 +144,15 @@ const {chromium,webkit}=require('playwright');
  files.set(key,good);
  assert.ok(await a.evaluate(()=>Suite.sync(true)));
  console.log('SMS privacy, deposit separation, sold archive, missing and corrupt file recovery passed');
+ // A restored local book needs an explicit decision before it can publish.
+ const checkpoint=count;
+ await a.evaluate(()=>Suite.onRestore());
+ assert.equal(await a.evaluate(()=>Suite.sync()),false);
+ assert.equal(count,checkpoint);
+ await a.evaluate(()=>Suite.resume());
+ assert.equal(await a.evaluate(()=>Suite.sync()),true);
+ assert.equal(count,checkpoint,'unchanged report must not generate another commit');
+ console.log('Restored book paused; identical report does not write');
  const prev=count;priv=false;
  assert.equal(await s.evaluate(()=>Suite.sync(true)),false);assert.equal(await a.evaluate(()=>Suite.sync(true)),false);
  assert.equal(count,prev);assert.deepEqual(errors,[]);
