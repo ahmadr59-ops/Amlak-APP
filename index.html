@@ -330,7 +330,7 @@ body.sheet-open{overflow:hidden}
 //   • Guarantee cheques are never payments.
 //   • Partner settlement is on a CASH basis per Jalali year.
 // ============================================================
-const APP_VERSION='v1.18.0';
+const APP_VERSION='v1.18.1';
 const FA='۰۱۲۳۴۵۶۷۸۹';
 const MFA=['فروردین','اردیبهشت','خرداد','تیر','مرداد','شهریور','مهر','آبان','آذر','دی','بهمن','اسفند'];
 const MSH=['فرو','ارد','خرد','تیر','مرد','شهر','مهر','آبا','آذر','دی','بهم','اسف'];
@@ -1938,28 +1938,50 @@ function openGhSheet(){
   const c=ghCfg();
   openSheet(`${sheetHead('پشتیبان GitHub','بدون VPN؛ هر پشتیبان یک نسخه در تاریخچه')}
   <details><summary class="dim" style="cursor:pointer">راهنمای یک‌باره</summary><p class="dim" style="line-height:2">همان ریپوی خصوصی و توکنی که برای «سرمایه» ساخته‌اید کافی است (املاک در فایل جداگانهٔ <code>amlak-backup.json</code> ذخیره می‌شود). اگر هنوز نساخته‌اید: ریپوی Private ← Fine-grained token فقط برای همان ریپو با Contents: Read and write.</p></details>
-  ${field('نام کاربری GitHub',`<input id="gh-owner" dir="ltr" value="${esc(c.owner||'ahmadr59-ops')}">`)}
+  ${field('نام کاربری GitHub',`<input id="gh-owner" dir="ltr" value="${esc(c.owner||'')}">`)}
   ${field('نام ریپو',`<input id="gh-repo" dir="ltr" value="${esc(c.repo||'sarmaye-backup')}">`)}
   ${field('توکن دسترسی',`<input id="gh-token" type="password" dir="ltr" value="${esc(c.token||'')}">`,'فقط روی همین دستگاه ذخیره می‌شود')}
 
   ${field('رمز پشتیبان GitHub (ضروری برای ارسال)',`<input id="gh-pass" type="password" dir="ltr" value="${esc(c.pass||'')}">`,'اگر فراموش شود، پشتیبان‌ها قابل بازیابی نیستند')}
-  <button class="btn pri" onclick="saveGh()">ذخیره و آزمایش اتصال</button>
+  <button class="btn pri" id="save-gh" onclick="saveGh()">ذخیره و آزمایش اتصال</button>
+  <p id="gh-setup-result" role="status" class="note" hidden></p>
   <div class="acts"><button class="btn" onclick="ghBackup(false)">پشتیبان الان</button><button class="btn" onclick="ghHist()">نسخه‌ها و بازیابی</button></div>
   <p class="note">رمز را جداگانه نگه دارید. آزمایش اتصال فقط خصوصی بودن مخزن را بررسی می‌کند. برای تبادل رمزدار، در بخش ملک‌ها اتصال یک‌بارهٔ سبد را فعال کنید.</p>
   <div id="gh-hist"></div>
   ${ghOn()?`<button class="btn danger" onclick="ghOff()">غیرفعال کردن روی این دستگاه</button>`:''}
   <button class="btn" onclick="openSettings()">بازگشت به تنظیمات</button>`);}
-async function saveGh(){const c={owner:val('gh-owner').trim(),repo:val('gh-repo').trim(),token:val('gh-token').trim(),pass:val('gh-pass')};
-  if(!c.owner||!c.repo||!c.token)return ntf('نام کاربری، ریپو و توکن را وارد کنید');
+let savingGh=false;
+async function saveGh(){
+  if(savingGh)return;
+  const btn=$('save-gh'),result=$('gh-setup-result');
+  const feedback=message=>{
+    if(result){result.hidden=false;result.textContent=message;}
+    else ntf(message);
+  };
+  const c={owner:val('gh-owner').trim(),repo:val('gh-repo').trim(),token:val('gh-token').trim(),pass:val('gh-pass')};
+  if(!c.owner||!c.repo||!c.token)return feedback('نام کاربری، ریپو و توکن را وارد کنید');
+  if(ghBusy||Suite.busy())return feedback('تبادل در حال انجام است. پس از پایان دوباره امتحان کنید.');
+  savingGh=true;
+  const fields=['gh-owner','gh-repo','gh-token','gh-pass','save-gh'].map($).filter(Boolean);
+  fields.forEach(e=>e.disabled=true);
+  feedback('در حال بررسی مخزن خصوصی…');
   try{
-    if(ghBusy||depPublishing)return ntf('پس از پایان ارسال دوباره امتحان کنید');
-    if(!/^[a-zA-Z0-9_-]+$/.test(c.owner)||!/^[a-zA-Z0-9_.-]+$/.test(c.repo))return ntf('نام مخزن نامعتبر است');
-    if(c.pass&&c.pass!==ghCfg().pass&&c.pass.length<12)return ntf('رمز جدید حداقل ۱۲ نویسه باشد');
-    if(!await privateRepo(c))return;
-    if(c.owner!==ghCfg().owner||c.repo!==ghCfg().repo)localStorage.removeItem(GH_LAST);
-    await rememberGh(c);ghNotice='';openGhSheet();render();Suite.schedule();
-    ntf('مخزن خصوصی تأیید شد. برای ارسال، پشتیبان الان را بزنید.');
-  }catch(e){ntf(e.message);}
+    if(!/^[a-zA-Z0-9_-]+$/.test(c.owner)||!/^[a-zA-Z0-9_.-]+$/.test(c.repo))return feedback('نام مخزن نامعتبر است');
+    if(c.pass&&c.pass!==ghCfg().pass&&c.pass.length<12)return feedback('رمز جدید حداقل ۱۲ نویسه باشد');
+    if(!await privateRepo(c)||ghBusy||Suite.busy())return feedback('تبادل در جریان است. دوباره تلاش کنید.');
+    if(!btn?.isConnected||!$('ov').classList.contains('on'))return;
+    const previous=ghCfg();
+    await rememberGh(c);
+    if(c.owner!==previous.owner||c.repo!==previous.repo)localStorage.removeItem(GH_LAST);
+    ghNotice='';render();Suite.schedule();
+    if(btn.isConnected&&$('ov').classList.contains('on')){
+      openGhSheet();
+      const out=$('gh-setup-result');
+      out.hidden=false;
+      out.textContent='مخزن خصوصی تأیید شد. برای تبادل، در «املاک» بخش «ارتباط با سرمایه» را باز کنید.';
+    }
+  }catch(e){feedback(/^[آ-ی]/.test(e.message)?e.message:'اتصال ذخیره نشد. اینترنت و فضای دستگاه را بررسی و دوباره تلاش کنید.');}
+  finally{savingGh=false;fields.forEach(e=>e.disabled=false);}
 }
 async function ghOff(){
   if(!confirm('پشتیبان GitHub روی این دستگاه غیرفعال شود؟'))return;
@@ -2583,8 +2605,8 @@ const BookPort=(()=>{
  const stamp=b=>[b.pid,b.kind,b.dir,b.a,b.date.y,b.date.m,b.date.d].join('|');
  const receipts=()=>ST.bankReviews||{};
  function status(id,x,flows){
-   if(x.ignored)return 'ignored';
    const b=flows.find(b=>b.id===id);
+   if(x.ignored)return !b||stamp(b)===x.sig?'ignored':'conflict';
    if(!b||stamp(b)!==x.sig)return 'conflict';
    const c=ctrOf(x.cid);
    const row=c&&(b.kind==='rent'?paymentsOf(c.id):depositMoves(c)).find(r=>r.bankId===id);
@@ -2661,7 +2683,7 @@ const BookPort=(()=>{
      if(!confirm('ارتباط این ثبت با سند اصلاح‌شده تأیید شود؟ مبلغ یا تاریخ تغییر نمی‌کند.'))return;
      record(b,c.id);
    }else if(b){
-     if(!confirm('ثبت قبلی در قرارداد پیدا نشد. واریز دوباره در صف تطبیق قرار بگیرد؟'))return;
+     if(!confirm('این گردش تغییر کرده است. برای بررسی دوباره به صف تطبیق برگردد؟'))return;
      delete ST.bankReviews[id];delete ST.bridgeDone[id];if(!ST.bridge.some(x=>x.id===id))ST.bridge.push({...b,suite:true});
    }else{
      if(!confirm('هر دو ثبت حذف شده‌اند. بررسی مغایرت پایان یابد؟'))return;
@@ -2673,7 +2695,7 @@ const BookPort=(()=>{
  function summary(l){
    const bad=issues(),pending=ST.bridge.filter(x=>x.suite).length;
    return `${pending?toFa(pending)+' مورد در انتظار تطبیق در «امروز»':''}${ST.contracts.some(needsReview)?' · گزارش ودیعه و ارزش تا بررسی ودیعه‌های قدیمی متوقف است':''}
-   ${bad.map(([id,x])=>`<p class="owe">تغییر یا حذف پس از تطبیق · ${esc(propOf(x.pid)?.name||'ملک قبلی')} · ${nf(x.a)} · ${fmtD(x.date)}. با صورت‌حساب بررسی کنید. ثبت قبلی خودکار تغییر نکرد. ${safeId(id)?`<button class="btn" onclick="BookPort.review('${id}')">بررسی دوباره</button>`:''}</p>`).join('')}`;
+   ${bad.map(([id,x])=>`<p class="owe">تغییر پس از بررسی · ${esc(propOf(x.pid)?.name||'ملک قبلی')} · ${nf(x.a)} · ${fmtD(x.date)}. با صورت‌حساب بررسی کنید. ثبت قبلی خودکار تغییر نکرد. ${safeId(id)?`<button class="btn" onclick="BookPort.review('${id}')">بررسی دوباره</button>`:''}</p>`).join('')}`;
  }
  function costs(p,legacy){
    const l=Suite.current();
@@ -2831,7 +2853,7 @@ const Suite=(()=>{
  window.addEventListener('pageshow',schedule);
  document.addEventListener('visibilitychange',()=>{if(!document.hidden)schedule();else{code='';paint();}});
  setInterval(()=>{if(!document.hidden&&link&&BookPort.live())schedule();},300000);
- return {panel,load,pair,schedule,sync,onRestore,resume,paused,off,paint,current:()=>link,failed:()=>!!error,
+ return {panel,load,pair,schedule,sync,onRestore,resume,paused,off,paint,busy:()=>busy,current:()=>link,failed:()=>!!error,
    hide(){code='';paint();},async copy(){try{await navigator.clipboard.writeText(code);ntf('کپی شد');}catch{el('book-copy')?.select();}}};
 })();
 
