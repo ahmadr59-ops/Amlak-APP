@@ -330,7 +330,7 @@ body.sheet-open{overflow:hidden}
 //   • Guarantee cheques are never payments.
 //   • Partner settlement is on a CASH basis per Jalali year.
 // ============================================================
-const APP_VERSION='v1.17.0';
+const APP_VERSION='v1.18.0';
 const FA='۰۱۲۳۴۵۶۷۸۹';
 const MFA=['فروردین','اردیبهشت','خرداد','تیر','مرداد','شهریور','مهر','آبان','آذر','دی','بهمن','اسفند'];
 const MSH=['فرو','ارد','خرد','تیر','مرد','شهر','مهر','آبا','آذر','دی','بهم','اسف'];
@@ -807,6 +807,7 @@ async function persist(snap,noCloud){
   }
 }
 function sv(noCloud){
+  if(noCloud==='restore')Suite.onRestore();
   const snap=JSON.parse(JSON.stringify(freezeHistory(ST)));
   const run=()=>persist(snap,noCloud);
   writeQueue=writeQueue.then(()=>navigator.locks?navigator.locks.request('amlak-state',run):run()).catch(e=>{
@@ -969,8 +970,8 @@ function propertyCard(){
   <p>${x.value==null?'برآورد موجود نیست':nf(x.value)+' تومان'+(left?' · جمع ناقص':'')}
   ${left?' · '+toFa(left)+' مورد نیازمند بررسی':''}</p>
   <small>فقط ارزیابی‌های حداکثر ۹۰ روز گذشته. برای ثبت قیمت و تاریخ، «به‌روزرسانی ارزش» را بزنید. ودیعه جداست.</small>
-  <p><button class="mini" onclick="togglePropertyBridge()">${propertyEnabled()?'توقف ارسال ارزش سهم':'اتصال جمع ارزش سهم به سرمایه'}</button>
-  <button class="mini" onclick="publishPropertyNow()">ارسال وضعیت</button></p></section>${Suite.panel()}`;
+  <p><button class="mini" onclick="togglePropertyBridge()">${propertyEnabled()?'توقف اشتراک ارزش سهم':'اتصال جمع ارزش سهم به سرمایه'}</button>
+</p></section>${Suite.panel()}`;
 }
 function vProps(){
   const y=today().y;
@@ -1555,7 +1556,8 @@ async function boot(){
   render();
   setTimeout(()=>{initFirebase().then(refreshCloudUI);},1500);
   setTimeout(()=>{if(ghOn()&&(Date.now()-(+localStorage.getItem(GH_LAST)||0))>6*3600e3)ghBackup(true);},6000);
-  setTimeout(()=>{if(ghOn()){fetchBridge();ghDepPublish();}},3000);
+  setTimeout(()=>{if(ghOn())fetchBridge();},3000);
+  Suite.schedule();
   if('serviceWorker' in navigator&&location.protocol.startsWith('http')) navigator.serviceWorker.register('sw.js').catch(()=>{});
 }
 document.addEventListener('keydown',e=>{if(e.key==='Escape')closeSheet();});
@@ -1889,7 +1891,7 @@ async function ghInboxRead(){
 
 function copyTok(id){const v=val(id);if(!v)return ntf('توکنی وارد نشده');
   (navigator.clipboard?navigator.clipboard.writeText(v):Promise.reject()).then(()=>ntf('توکن کپی شد؛ در اپ دیگر بچسبانید')).catch(()=>{const el=$(id);el.type='text';el.select();ntf('توکن را انتخاب و کپی کنید');});}
-function ghSchedule(){Suite.schedule();if(!ghOn())return;clearTimeout(ghTimer);ghTimer=setTimeout(()=>{ghBackup(true);ghDepPublish();},15000);}
+function ghSchedule(){Suite.schedule();if(!ghOn())return;clearTimeout(ghTimer);ghTimer=setTimeout(()=>ghBackup(true),15000);}
 // v1.10: publish deposits held to amlak-status.json so «سرمایه» can compare with its own deposit records
 // (deposits collected by a partner are listed but not counted — they never reached your accounts)
 function depStatus(){
@@ -1921,15 +1923,15 @@ async function togglePropertyBridge(){
 }
 async function publishPropertyNow(){
   if(ST.contracts.some(needsReview))return ntf("گردش ودیعه‌های قدیمی را از مستأجران بررسی کنید");
-  ntf(await ghDepPublish(true)?'وضعیت ارسال شد':'ارسال تأیید نشد. خصوصی بودن مخزن و نسخهٔ دفتر را بررسی کنید.');
+  if(!await ghDepPublish(true))ntf('تغییر ذخیره شد. ارتباط سبد را بررسی کنید.');
 }
 async function ghDepPublish(manual=false){return Suite.sync(manual);}
 
 document.addEventListener('visibilitychange',()=>{if(!document.hidden&&!writeBlocked&&lastGood){
     const t=today();$('hdate').textContent=`${t.wd||''} ${fmtD(t)}`;
-    render();ghDepPublish();
+    render();
   }});
-window.addEventListener('online',()=>ghDepPublish());
+
 function ghStatusText(){if(ghNotice)return esc(ghNotice);if(ghOn()&&!ghCfg().pass)return 'نیاز به رمز پشتیبان';if(!ghOn())return 'غیرفعال — بدون VPN کار می‌کند';const c=ghCfg();const l=+localStorage.getItem(GH_LAST)||0;
   return `فعال — ${esc(c.owner)}/${esc(c.repo)}${c.pass?'، رمزنگاری‌شده':''}؛ `+(l?'آخرین پشتیبان '+new Date(l).toLocaleString('fa-IR'):'هنوز پشتیبانی ثبت نشده');}
 function openGhSheet(){
@@ -1955,7 +1957,7 @@ async function saveGh(){const c={owner:val('gh-owner').trim(),repo:val('gh-repo'
     if(c.pass&&c.pass!==ghCfg().pass&&c.pass.length<12)return ntf('رمز جدید حداقل ۱۲ نویسه باشد');
     if(!await privateRepo(c))return;
     if(c.owner!==ghCfg().owner||c.repo!==ghCfg().repo)localStorage.removeItem(GH_LAST);
-    await rememberGh(c);ghNotice='';openGhSheet();render();
+    await rememberGh(c);ghNotice='';openGhSheet();render();Suite.schedule();
     ntf('مخزن خصوصی تأیید شد. برای ارسال، پشتیبان الان را بزنید.');
   }catch(e){ntf(e.message);}
 }
@@ -2596,15 +2598,46 @@ const BookPort=(()=>{
    const review=ST.contracts.some(needsReview);
    return {props,ack,status:review?null:{...depStatus(),portfolio:propertyEnabled()?propertySummary():null}};
  }
- async function receive(data){
+ // Only a new payment explicitly tagged as rent for a specific property
+ // can qualify. Never resolve legacy, overdue, partial or competing rows.
+ function exactRent(b,inbox){
+   if(b.kind!=='rent'||b.dir!=='in'||cmpD(b.date,today())>0||receipts()[b.id])return;
+   const p=propOf(b.pid),contracts=contractsOfProp(b.pid);
+   if(!p||p.excludeWealth||p.mode==='sold'||contracts.length!==1||
+      ownershipAt(p,b.date).collector!=='me')return;
+   const c=contracts[0];
+   if(c.status!=='active'||needsReview(c)||ST.cheques.some(q=>q.contractId===c.id&&q.kind==='rent')||
+      ST.payments.some(x=>x.bankId===b.id)||ST.contracts.some(k=>depositMoves(k).some(x=>x.bankId===b.id))||
+      ST.bridge.some(x=>!x.suite&&x.a===b.a)||issues(b.pid).length)return;
+   if(inbox.some(x=>x.id!==b.id&&x.pid===b.pid&&x.kind==='rent'&&
+      (!ST.bridgeDone[x.id]||cmpD(x.date,b.date)===0)))return;
+   if(paymentsOf(c.id).some(x=>cmpD(x.date,b.date)>=0||similar([x],b.a,b.date).length))return;
+   const due=ledger(c).charges.filter(x=>x.due&&x.paid<x.amount);
+   if(due.length!==1||due[0].paid||due[0].amount!==b.a||cmpD(due[0],b.date)!==0)return;
+   return {cid:c.id,target:due[0].idx};
+ }
+ async function receive(data,at,allowAutomatic=false){
    const {costs,inbox}=data;
    if(!Array.isArray(costs)||!Array.isArray(inbox)||new Set(inbox.map(b=>b.id)).size!==inbox.length||
       costs.some(([pid,y,m,d,a,k,rest])=>!safeId(pid)||!validDay({y,m,d})||!['op','cap'].includes(k)||![a,rest,a+rest].every(v=>Number.isSafeInteger(v)&&v>=0))||
       inbox.some(b=>!safeId(b.id)||!safeId(b.pid)||!validDay(b.date)||!Number.isSafeInteger(b.a)||b.a<1||!['rent','deposit'].includes(b.kind)||!['in','out'].includes(b.dir)))throw Error('گردش نامعتبر است');
    const prev=ST.bridge||[],next=prev.filter(x=>!x.suite);
-   for(const b of inbox)if(!ST.bridgeDone[b.id]&&!next.some(x=>x.id===b.id))next.push({...b,suite:true});
+   const matches=[];
+   const trusted=allowAutomatic&&!Object.entries(receipts()).some(([id,x])=>status(id,x,inbox)==='conflict');
+   for(const b of inbox){
+     if(ST.bridgeDone[b.id]||receipts()[b.id]||next.some(x=>x.id===b.id))continue;
+     const row={...b,suite:true};
+     const match=trusted&&!prev.some(x=>x.id===b.id)&&!Suite.current()?.data?.inbox?.some(x=>x.id===b.id)&&exactRent(b,inbox);
+     if(match)matches.push({row,...match});else next.push(row);
+   }
+   for(const {row,cid,target} of matches){
+     const added=addPayment({contractId:cid,amount:row.a,date:row.date,method:'transfer',target,note:'تطبیق خودکار با سرمایه'});
+     added.bankId=row.id;
+     record(row,cid);
+     ST.bridgeDone[row.id]=Date.now();
+   }
    next.sort((a,b)=>cmpD(a.date,b.date));
-   if(!same(prev,next)){ST.bridge=next;await sv(true);if(TAB==='today')render();}
+   if(matches.length||!same(prev,next)){ST.bridge=next;await sv(true);if(TAB==='today')render();}
  }
  function record(b,cid){
    if(!b.suite)return;
@@ -2639,7 +2672,7 @@ const BookPort=(()=>{
 
  function summary(l){
    const bad=issues(),pending=ST.bridge.filter(x=>x.suite).length;
-   return `${toFa(pending)} مورد در انتظار تطبیق در «امروز»${ST.contracts.some(needsReview)?' · گزارش ودیعه و ارزش تا بررسی ودیعه‌های قدیمی متوقف است':''}
+   return `${pending?toFa(pending)+' مورد در انتظار تطبیق در «امروز»':''}${ST.contracts.some(needsReview)?' · گزارش ودیعه و ارزش تا بررسی ودیعه‌های قدیمی متوقف است':''}
    ${bad.map(([id,x])=>`<p class="owe">تغییر یا حذف پس از تطبیق · ${esc(propOf(x.pid)?.name||'ملک قبلی')} · ${nf(x.a)} · ${fmtD(x.date)}. با صورت‌حساب بررسی کنید. ثبت قبلی خودکار تغییر نکرد. ${safeId(id)?`<button class="btn" onclick="BookPort.review('${id}')">بررسی دوباره</button>`:''}</p>`).join('')}`;
  }
  function costs(p,legacy){
@@ -2667,6 +2700,17 @@ const Suite=(()=>{
  const equal=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
  let link=null,error='',busy=false,timer,again=false,code='',loaded=false;
  const waiters=[];
+ // Restoring a ledger never transfers the authority of its previous state.
+ const restoreKey=storeKey+'-restored';
+ function onRestore(){
+   clearTimeout(timer);
+   if(link)localStorage.setItem(restoreKey,link.ref);
+ }
+ function paused(){return !!link&&localStorage.getItem(restoreKey)===link.ref;}
+ function resume(){
+   if(!paused()||busy||!BookPort.live()||!confirm('پس از بررسی دفتر بازیابی‌شده، تبادل این سبد ادامه پیدا کند؟'))return;
+   localStorage.removeItem(restoreKey);schedule();paint();
+ }
  async function load(){
    try{link=await dbGet(storeKey)||null;loaded=true;}
    catch{error='حافظهٔ اتصال در دسترس نیست';}
@@ -2675,15 +2719,16 @@ const Suite=(()=>{
  function panel(){
    const ok=link&&link.dest===CostLink.destination(),past=link?.remoteAt&&Date.now()-link.remoteAt>86400000;
    return `<section class="note" style="line-height:1.85;overflow-wrap:anywhere" id="book-connect">
-    <strong>اتصال یک‌بارهٔ سبد املاک</strong>
-    <div role="status">${busy?'در حال بررسی…':link?(ok?'مخزن انتخاب شده':'مخزن یا دسترسی تغییر کرده'):'غیرفعال'}</div>
+    <strong>ارتباط با سرمایه</strong>
+     ${paused()?'<button class="btn" type="button" onclick="Suite.resume()">ادامهٔ تبادل پس از بررسی بازیابی</button>':''}
+    <div role="status">${busy?'در حال بررسی…':link?(ok?(error||paused()?'نیاز به بررسی':'تبادل خودکار فعال است'):'مخزن یا دسترسی تغییر کرده'):'غیرفعال'}</div>
     ${error?`<p class="owe" role="alert">${esc(error)}</p>`:''}
-    ${link?`<small>آخرین ارسال ${owner?'فهرست و وضعیت':'هزینه و واریز'} · ${fmt(link.sent)}<br>
+    ${link?`<div>${BookPort.summary(link)}</div>
+    <details><summary>جزئیات ارتباط با سرمایه</summary><small>آخرین ارسال ${owner?'فهرست و وضعیت':'هزینه و واریز'} · ${fmt(link.sent)}<br>
     آخرین خواندن ${owner?'گردش‌ها':'فهرست املاک'} · ${fmt(link.read)}<br>
     زمان دادهٔ مقابل · ${fmt(link.remoteAt)} ${past?' · قدیمی':''}</small>
-    <div>${BookPort.summary(link)}</div>
-    <button type="button" class="btn btns" onclick="Suite.sync(true)" ${busy?'disabled':''}>به‌روزرسانی دوطرفه</button>
-    <button type="button" class="btn btns" onclick="Suite.off()" ${busy?'disabled':''}>قطع اتصال سبد در این دستگاه</button>`:
+    <button type="button" class="btn btns" onclick="Suite.sync(true)" ${busy?'disabled':''}>بررسی دوباره</button>
+    <button type="button" class="btn btns" onclick="Suite.off()" ${busy?'disabled':''}>قطع اتصال سبد در این دستگاه</button></details>`:
     `<p>یک مخزن خصوصی GitHub در هر دو اپ تنظیم کنید. با اجازهٔ شما، نام کوتاه یا در نبود آن نام ملک، سهم و تغییرات ملک‌ها، ماندهٔ ودیعه نزد شما به تفکیک ملک، وضعیت تطبیق و تراکنش‌های انتخابی رمزگذاری می‌شوند. نام مستأجر، نشانی، حساب و پیامک منتقل نمی‌شوند. از نام غیرحساس استفاده کنید.</p>
     ${owner?'':'<input id="book-key" aria-label="کد سبد از املاک" placeholder="C1-…" type="password" autocomplete="off" dir="ltr">'}
     <button type="button" class="btn btns" onclick="Suite.pair()" ${busy?'disabled':''}>${owner?'ساخت کد سبد برای سرمایه':'اتصال با کد سبد از املاک'}</button>`}
@@ -2693,11 +2738,15 @@ const Suite=(()=>{
  }
  function paint(){
    const box=el('book-connect');
-   if(box&&!(!link&&el('book-key')?.value&&!busy&&!error))box.outerHTML=panel();
+   if(box&&!(!link&&el('book-key')?.value&&!busy&&!error)){
+     const open=box.querySelector('details')?.open;
+     box.outerHTML=panel();
+     if(open)el('book-connect')?.querySelector('details')?.setAttribute('open','');
+   }
  }
  function schedule(){
-   if(!link)return;
-   clearTimeout(timer);timer=setTimeout(()=>sync(),2400);
+   if(!link||document.hidden||navigator.onLine===false)return;
+   clearTimeout(timer);timer=setTimeout(()=>sync(),1800);
  }
  async function pair(){
    if(link||busy||!loaded)return;
@@ -2731,22 +2780,31 @@ const Suite=(()=>{
    }
    if(!manual&&(document.hidden||!BookPort.live()))return false;
    busy=true;paint();
-   const l=link,guard=()=>{if(!BookPort.live()||CostLink.destination()!==l.dest||l!==link)throw Error('اتصال یا دفتر تغییر کرده است');};
+   const l=link,guard=()=>{if(paused()||!BookPort.live()||CostLink.destination()!==l.dest||l!==link)throw Error('اتصال یا دفتر تغییر کرده است');};
    try{
+     if(paused())throw Error('دفتر بازیابی شده است. برای ادامه، آن را بررسی کنید.');
      guard();await BookPort.ready();guard();
      const incoming=await CostLink.read(channel(l,peer));guard();
      if(!incoming&&(l.remoteAt||!owner))throw Error('فایل مقصد در دسترس نیست. آخرین اطلاعات حفظ شد');
      const data=incoming?.rows[0];
      if(incoming){
        if(data?.v!==2||data.side!==peer||incoming.at<(l.remoteAt||0)||incoming.at===l.remoteAt&&!equal(data,l.data))throw Error('نسخهٔ دریافتی قدیمی یا ناسازگار است');
-       await BookPort.receive(data,incoming.at);guard();
      }
      const out=channel(l,side),last=await CostLink.read(out);guard();
+     // Check the local publishing base before making any automatic posting.
+     if(last?.sha!==l.sha&&!equal(last?.rows[0],{v:2,side,...BookPort.send(data)}))
+       throw Error('فهرست این دستگاه تغییر کرده است. نسخهٔ دفتر را بررسی کنید.');
+     if(incoming){
+       await BookPort.ready();guard();
+       const current=!!l.read&&!!l.sha&&last?.sha===l.sha&&
+         incoming.at>l.remoteAt&&Date.now()-incoming.at<=86400000;
+       await BookPort.receive(data,incoming.at,current);guard();
+     }
      const payload={v:2,side,...BookPort.send(data)};
      const same=equal(last?.rows[0],payload);
      if(last?.sha!==l.sha&&!same)throw Error('فایل این دستگاه حذف شده یا جای دیگری تغییر کرده است. هیچ جایگزینی انجام نشد');
      let sha=last?.sha,sent=last?.at;
-     if(!same||manual||Date.now()-sent>43200000){
+     if(!same||Date.now()-sent>43200000){
        sent=Math.max(Date.now(),(sent||0)+1);
        const content=await CostLink.seal(out,[payload],sent);
        await BookPort.ready();guard();
@@ -2758,8 +2816,8 @@ const Suite=(()=>{
        if(!sha)throw Error('ارسال تأیید نشد');
      }
      const next={...l,sha,sent,data,remoteAt:incoming?.at,read:incoming?Date.now():null};
-     await dbSet(storeKey,next);link=next;error='';
-     await BookPort.sent(payload);BookPort.repaint();return true;
+     await dbSet(storeKey,next);guard();link=next;error='';
+     await BookPort.sent(payload);if(!equal(l.data,data))BookPort.repaint();return true;
    }catch(e){error=(e.name==='Error'?e.message:'ارتباط یا رمزگشایی ناموفق بود')+' · اطلاعات تازه تأیید نشد';return false;}
    finally{
      busy=false;paint();
@@ -2770,9 +2828,10 @@ const Suite=(()=>{
    }
  }
  window.addEventListener('online',schedule);
+ window.addEventListener('pageshow',schedule);
  document.addEventListener('visibilitychange',()=>{if(!document.hidden)schedule();else{code='';paint();}});
  setInterval(()=>{if(!document.hidden&&link&&BookPort.live())schedule();},300000);
- return {panel,load,pair,schedule,sync,off,paint,current:()=>link,failed:()=>!!error,
+ return {panel,load,pair,schedule,sync,onRestore,resume,paused,off,paint,current:()=>link,failed:()=>!!error,
    hide(){code='';paint();},async copy(){try{await navigator.clipboard.writeText(code);ntf('کپی شد');}catch{el('book-copy')?.select();}}};
 })();
 
